@@ -2,12 +2,16 @@ import UIKit
 import Firebase
 import FirebaseAuth
 import BackgroundTasks
+import GoogleSignIn
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
         // Configure Firebase before doing anything else
         FirebaseApp.configure()
+        
+        // Configure Google Sign-In
+        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: FirebaseApp.app()?.options.clientID ?? "")
         
         // Get Firebase Auth instance
         let auth = Auth.auth()
@@ -90,5 +94,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                 completionHandler(.failed)
             }
         }
+    }
+    
+    // Add URL scheme handling for Google Sign-In
+    func application(_ app: UIApplication,
+                    open url: URL,
+                    options: [UIApplication.OpenURLOptionsKey : Any] = [:]) -> Bool {
+        return GIDSignIn.sharedInstance.handle(url)
     }
 } 

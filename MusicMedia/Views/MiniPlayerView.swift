@@ -1,83 +1,180 @@
 import SwiftUI
 import MediaPlayer
 
+enum MiniPlayerStyle {
+    /// Rendered via `tabViewBottomAccessory` — no separate capsule; system provides the glass chrome.
+    case systemAccessory
+    /// Legacy overlay above a pre-iOS 26 tab bar.
+    case standalone
+}
+
 struct MiniPlayerView: View {
     @EnvironmentObject var musicManager: MusicManager
+    var style: MiniPlayerStyle = .standalone
+    
+    @State private var isSkipping = false
+    
+    private var track: Song? {
+        musicManager.currentSong
+    }
     
     var body: some View {
-        if let track = musicManager.currentSong {
-            HStack(spacing: 12) {
-                // Artwork
-                if let artworkURL = track.artworkURL,
-                   let artworkData = try? Data(contentsOf: artworkURL),
-                   let artwork = UIImage(data: artworkData) {
-                    Image(uiImage: artwork)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 40, height: 40)
-                        .cornerRadius(6)
-                } else {
-                    Image(systemName: "music.note")
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 20, height: 20)
-                        .frame(width: 40, height: 40)
-                        .background(Color.gray.opacity(0.2))
-                        .cornerRadius(6)
-                }
-                
-                // Track Info
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                    
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                
-                // Controls
-                HStack(spacing: 20) {
-                    Button(action: {
-                        Task {
-                            try? await musicManager.skipToPrevious()
-                        }
-                    }) {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: 20))
-                    }
-                    
-                    Button(action: {
-                        Task {
-                            try? await musicManager.togglePlayPause()
-                        }
-                    }) {
-                        Image(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 22))
-                    }
-                    
-                    Button(action: {
-                        Task {
-                            try? await musicManager.skipToNext()
-                        }
-                    }) {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 20))
-                    }
-                }
-                .foregroundColor(.primary)
+        Group {
+            if track != nil {
+                playerContent
+                    .modifier(MiniPlayerChrome(style: style))
             }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .background(
-                Rectangle()
-                    .fill(.regularMaterial)
-                    .shadow(radius: 3, y: -2)
-            )
         }
     }
-} 
+    
+    private var playerContent: some View {
+        HStack(spacing: 9) {
+            if let track {
+                HStack(spacing: 9) {
+                    artwork(for: track)
+                    
+                    trackText(for: track)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+                .gesture(swipeToSkipGesture)
+                
+                playbackControls
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+    }
+    
+    private var playbackControls: some View {
+        HStack(spacing: 14) {
+            skipButton(systemName: "backward.fill") {
+                try await musicManager.skipToPrevious()
+            }
+            
+            skipButton(systemName: "forward.fill") {
+                try await musicManager.skipToNext()
+            }
+        }
+        .foregroundStyle(.primary)
+    }
+    
+    private func skipButton(
+        systemName: String,
+        action: @escaping () async throws -> Void
+    ) -> some View {
+        Button {
+            performSkip(action)
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: MiniPlayerMetrics.skipButtonSize, height: MiniPlayerMetrics.skipButtonSize)
+        }
+        .buttonStyle(MiniPlayerIconButtonStyle())
+    }
+    
+    private var swipeToSkipGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            .onEnded { value in
+                guard !isSkipping else { return }
+                
+                let horizontal = value.translation.width
+                let vertical = value.translation.height
+                guard abs(horizontal) > abs(vertical), abs(horizontal) > 36 else { return }
+                
+                if horizontal < 0 {
+                    performSkip { try await musicManager.skipToNext() }
+                } else {
+                    performSkip { try await musicManager.skipToPrevious() }
+                }
+            }
+    }
+    
+    private func performSkip(_ action: @escaping () async throws -> Void) {
+        guard !isSkipping else { return }
+        isSkipping = true
+        
+        Task {
+            defer { isSkipping = false }
+            try? await action()
+        }
+    }
+    
+    @ViewBuilder
+    private func artwork(for track: Song) -> some View {
+        if let artworkURL = track.artworkURL,
+           let artworkData = try? Data(contentsOf: artworkURL),
+           let artwork = UIImage(data: artworkData) {
+            Image(uiImage: artwork)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: MiniPlayerMetrics.artworkSize, height: MiniPlayerMetrics.artworkSize)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        } else {
+            Image(systemName: "music.note")
+                .font(.system(size: 14))
+                .frame(width: MiniPlayerMetrics.artworkSize, height: MiniPlayerMetrics.artworkSize)
+                .background(Color.gray.opacity(0.2))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+    }
+    
+    private func trackText(for track: Song) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(track.title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            
+            Text(track.artist)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+    }
+}
+
+private enum MiniPlayerMetrics {
+    static let artworkSize: CGFloat = 32
+    static let skipButtonSize: CGFloat = 40
+    static let skipHighlightCircleSize: CGFloat = 38
+    static let skipHighlightOpacity: CGFloat = 0.1
+    static let skipHighlightAnimationDuration: TimeInterval = 0.24
+}
+
+private struct MiniPlayerIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                Circle()
+                    .fill(Color.primary.opacity(configuration.isPressed ? MiniPlayerMetrics.skipHighlightOpacity : 0))
+                    .frame(
+                        width: MiniPlayerMetrics.skipHighlightCircleSize,
+                        height: MiniPlayerMetrics.skipHighlightCircleSize
+                    )
+            }
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(
+                .easeOut(duration: MiniPlayerMetrics.skipHighlightAnimationDuration),
+                value: configuration.isPressed
+            )
+    }
+}
+
+private struct MiniPlayerChrome: ViewModifier {
+    let style: MiniPlayerStyle
+    
+    func body(content: Content) -> some View {
+        switch style {
+        case .systemAccessory:
+            content
+        case .standalone:
+            content.liquidGlassCapsuleStyle()
+        }
+    }
+}

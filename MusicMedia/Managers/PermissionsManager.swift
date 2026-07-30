@@ -6,6 +6,8 @@ import AVFoundation
 import UIKit
 import CoreBluetooth
 import Photos
+import FirebaseFirestore
+import FirebaseAuth
 
 enum PermissionType: String, CaseIterable {
     case music = "Media & Apple Music"
@@ -20,25 +22,40 @@ enum PermissionType: String, CaseIterable {
 }
 
 enum PermissionStatus {
-    case notDetermined
-    case authorized
+    case granted
     case denied
+    case notDetermined
     case restricted
+    case limited
 }
 
 @MainActor
 class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate, CBCentralManagerDelegate {
     @Published private(set) var permissionStatuses: [PermissionType: PermissionStatus] = [:]
+    @Published var musicPermission: PermissionStatus = .notDetermined
+    @Published var locationPermission: PermissionStatus = .notDetermined
+    @Published var notificationPermission: PermissionStatus = .notDetermined
     
     private let locationManager = CLLocationManager()
     private let notificationCenter = UNUserNotificationCenter.current()
     private var bluetoothManager: CBCentralManager?
+    private let db = Firestore.firestore()
+    private var currentUserId: String?
+    private var authStateListener: AuthStateDidChangeListenerHandle?
     
     override init() {
         super.init()
         locationManager.delegate = self
         bluetoothManager = CBCentralManager(delegate: self, queue: nil)
         updateAllPermissionStatuses()
+        
+        // Listen for auth state changes to update currentUserId
+        authStateListener = Auth.auth().addStateDidChangeListener { [weak self] _, user in
+            self?.currentUserId = user?.uid
+            if let userId = user?.uid {
+                self?.loadPermissions(userId: userId)
+            }
+        }
     }
     
     // MARK: - Permission Status Updates
@@ -208,7 +225,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
             // Local network permission is not managed by this manager
             break
         }
-        await updateAllPermissionStatuses()
+        updateAllPermissionStatuses()
     }
     
     // MARK: - CLLocationManagerDelegate
@@ -232,7 +249,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func convertMPMediaLibraryAuthorizationStatus(_ status: MPMediaLibraryAuthorizationStatus) -> PermissionStatus {
         switch status {
         case .notDetermined: return .notDetermined
-        case .authorized: return .authorized
+        case .authorized: return .granted
         case .denied: return .denied
         case .restricted: return .restricted
         @unknown default: return .denied
@@ -242,7 +259,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func convertCLAuthorizationStatus(_ status: CLAuthorizationStatus) -> PermissionStatus {
         switch status {
         case .notDetermined: return .notDetermined
-        case .authorizedWhenInUse, .authorizedAlways: return .authorized
+        case .authorizedWhenInUse, .authorizedAlways: return .granted
         case .denied: return .denied
         case .restricted: return .restricted
         @unknown default: return .denied
@@ -252,7 +269,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func convertUNAuthorizationStatus(_ status: UNAuthorizationStatus) -> PermissionStatus {
         switch status {
         case .notDetermined: return .notDetermined
-        case .authorized, .provisional, .ephemeral: return .authorized
+        case .authorized, .provisional, .ephemeral: return .granted
         case .denied: return .denied
         @unknown default: return .denied
         }
@@ -261,7 +278,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func convertAVPermission(_ status: AVAudioSession.RecordPermission) -> PermissionStatus {
         switch status {
         case .undetermined: return .notDetermined
-        case .granted: return .authorized
+        case .granted: return .granted
         case .denied: return .denied
         @unknown default: return .denied
         }
@@ -274,7 +291,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     
     private func convertUIBackgroundRefreshStatus(_ status: UIBackgroundRefreshStatus) -> PermissionStatus {
         switch status {
-        case .available: return .authorized
+        case .available: return .granted
         case .denied: return .denied
         case .restricted: return .restricted
         @unknown default: return .denied
@@ -290,7 +307,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
         case .poweredOff:
             return .restricted
         case .poweredOn:
-            return .authorized
+            return .granted
         @unknown default:
             return .denied
         }
@@ -299,7 +316,7 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func convertPHAuthorizationStatus(_ status: PHAuthorizationStatus) -> PermissionStatus {
         switch status {
         case .notDetermined: return .notDetermined
-        case .authorized, .limited: return .authorized
+        case .authorized, .limited: return .granted
         case .denied: return .denied
         case .restricted: return .restricted
         @unknown default: return .denied
@@ -310,5 +327,132 @@ class PermissionsManager: NSObject, ObservableObject, CLLocationManagerDelegate,
     func openSettings() {
         guard let settingsUrl = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(settingsUrl)
+    }
+    
+    private func loadPermissions(userId: String) {
+        db.collection("userPermissions").document(userId).getDocument { [weak self] snapshot, error in
+            guard let self = self,
+                  let data = snapshot?.data(),
+                  let permissions = UserPermissions.fromDictionary(data) else {
+                // If no permissions exist, create default ones
+                self?.createDefaultPermissions(userId: userId)
+                return
+            }
+            
+            // Update local permissions based on stored values
+            self.musicPermission = permissions.musicAccess ? .granted : .denied
+            self.locationPermission = permissions.locationAccess ? .granted : .denied
+            self.notificationPermission = permissions.notificationsAccess ? .granted : .denied
+        }
+    }
+    
+    private func createDefaultPermissions(userId: String) {
+        let defaultPermissions = UserPermissions(userId: userId)
+        db.collection("userPermissions").document(userId).setData(defaultPermissions.toDictionary())
+    }
+    
+    func updatePermission(_ permission: PermissionType, status: PermissionStatus) {
+        guard let userId = currentUserId else { return }
+        
+        let permissionsRef = db.collection("userPermissions").document(userId)
+        
+        switch permission {
+        case .music:
+            musicPermission = status
+            permissionsRef.updateData(["musicAccess": status == .granted])
+        case .location:
+            locationPermission = status
+            permissionsRef.updateData(["locationAccess": status == .granted])
+        case .notifications:
+            notificationPermission = status
+            permissionsRef.updateData(["notificationsAccess": status == .granted])
+        case .microphone:
+            print("Microphone permission updated to: \(status)")
+//            permissionsRef.updateData(["microphoneAccess": status == .granted])
+        case .backgroundRefresh:
+            print("Background refresh permission updated to: \(status)")
+//            permissionsRef.updateData(["backgroundRefreshAccess": status == .granted])
+        case .siri:
+            print("Siri permission updated to: \(status)")
+//            permissionsRef.updateData(["siriAccess": status == .granted])
+        case .bluetooth:
+            print("Bluetooth permission updated to: \(status)")
+//            permissionsRef.updateData(["bluetoothAccess": status == .granted])
+        case .localNetwork:
+            print("Local network permission updated to: \(status)")
+//            permissionsRef.updateData(["localNetworkAccess": status == .granted])
+        case .photoLibrary:
+            print("Photo library permission updated to: \(status)")
+//            permissionsRef.updateData(["photoLibraryAccess": status == .granted])
+        }
+        
+        // Update lastUpdated timestamp
+        permissionsRef.updateData(["lastUpdated": Timestamp(date: Date())])
+    }
+    
+    func checkLocationPermission() async -> PermissionStatus {
+        let status = locationManager.authorizationStatus
+        switch status {
+        case .authorizedAlways, .authorizedWhenInUse:
+            return .granted
+        case .denied:
+            return .denied
+        case .restricted:
+            return .restricted
+        case .notDetermined:
+            return .notDetermined
+        @unknown default:
+            return .notDetermined
+        }
+    }
+
+    func checkMediaLibraryPermission() async -> PermissionStatus {
+        let status = MPMediaLibrary.authorizationStatus()
+        switch status {
+        case .authorized:
+            return .granted
+        case .denied:
+            return .denied
+        case .restricted:
+            return .restricted
+        case .notDetermined:
+            return .notDetermined
+        @unknown default:
+            return .notDetermined
+        }
+    }
+
+    func checkNotificationPermission() async -> PermissionStatus {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized:
+            return .granted
+        case .denied:
+            return .denied
+        case .notDetermined:
+            return .notDetermined
+        case .provisional:
+            return .limited
+        case .ephemeral:
+            return .limited
+        @unknown default:
+            return .notDetermined
+        }
+    }
+
+    func checkCameraPermission() async -> PermissionStatus {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        switch status {
+        case .authorized:
+            return .granted
+        case .denied:
+            return .denied
+        case .restricted:
+            return .restricted
+        case .notDetermined:
+            return .notDetermined
+        @unknown default:
+            return .notDetermined
+        }
     }
 } 

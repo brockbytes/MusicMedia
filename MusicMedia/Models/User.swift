@@ -18,10 +18,11 @@ struct User: Identifiable, Codable {
     var discoveryDistance: Double
     var notificationSettings: NotificationSettings
     
-    // Friend-related computed properties
+    // Friend-related computed properties — prefer AuthManager.isFriend(_:) for accurate checks
     var isFriend: Bool {
-        guard let currentUserId = Auth.auth().currentUser?.uid else { return false }
-        return followers.contains(currentUserId) && following.contains(currentUserId)
+        guard let currentUserId = Auth.auth().currentUser?.uid,
+              let userId = id else { return false }
+        return followers.contains(currentUserId)
     }
     var friendRequestSent: Bool {
         get { false } // TODO: Implement friend request check logic

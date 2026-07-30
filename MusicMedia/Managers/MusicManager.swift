@@ -22,14 +22,16 @@ class MusicManager: ObservableObject {
     
     init() {
         self.nearbyManager = NearbyConnectionManager()
-        Task {
-            if !isSimulator {
-                await requestMusicAuthorization()
-                await setupMusicPlayer()
-            } else {
-                print("Running in simulator - music playback disabled but nearby connections enabled")
-                authorizationStatus = .authorized // Mock authorization for UI testing
-            }
+        if isSimulator {
+            print("Running in simulator - music playback disabled but nearby connections enabled")
+            authorizationStatus = .authorized // Mock authorization for UI testing
+        }
+    }
+    
+    func setup() async {
+        if !isSimulator {
+            await requestMusicAuthorization()
+            await setupMusicPlayer()
         }
     }
     
@@ -107,25 +109,31 @@ class MusicManager: ObservableObject {
                     print("- Artwork URL: \(artworkURL?.absoluteString ?? "none")")
                     print("- ID: \(song.id)")
                     
-                    if currentSong?.id != song.id {
+                    if currentSong?.id != song.id || currentSong?.title != song.title {
                         print("Updating current song to: \(song.title) by \(song.artist)")
-                        currentSong = song
-                        nearbyManager.updateCurrentSong(song)
                     }
+                    currentSong = song
+                    nearbyManager.updateCurrentSong(song)
                 } else {
                     print("No current entry in queue")
-                    currentSong = nil
+                    clearCurrentSong()
                 }
             } else {
                 print("Player is not in playing state: \(state.playbackStatus)")
                 if state.playbackStatus == .stopped || state.playbackStatus == .paused {
-                    currentSong = nil
+                    clearCurrentSong()
                 }
             }
         } catch {
             print("Error checking current song: \(error)")
-            currentSong = nil
+            clearCurrentSong()
         }
+    }
+    
+    private func clearCurrentSong() {
+        guard currentSong != nil else { return }
+        currentSong = nil
+        nearbyManager.updateCurrentSong(nil)
     }
     
     private func extractArtistName(from description: String) -> String {

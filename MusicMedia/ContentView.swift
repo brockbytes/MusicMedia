@@ -13,12 +13,17 @@ struct ContentView: View {
     var body: some View {
         Group {
             if authManager.isAuthenticated {
-                MainTabView()
+                if authManager.needsEmailVerification {
+                    EmailVerificationView()
+                } else {
+                    MainTabView()
+                }
             } else {
                 AuthView()
             }
         }
         .animation(.default, value: authManager.isAuthenticated)
+        .animation(.default, value: authManager.needsEmailVerification)
     }
 }
 

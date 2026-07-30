@@ -65,12 +65,14 @@ struct PermissionRow: View {
         switch status {
         case .notDetermined:
             return "Permission not requested"
-        case .authorized:
+        case .granted:
             return "Access granted"
         case .denied:
             return "Access denied. Tap to open Settings"
         case .restricted:
             return "Access restricted. Tap to open Settings"
+        case .limited:
+            return "limited"
         }
     }
     
@@ -78,10 +80,12 @@ struct PermissionRow: View {
         switch status {
         case .notDetermined:
             return "Request Access"
-        case .authorized:
+        case .granted:
             return "Enabled"
         case .denied, .restricted:
             return "Open Settings"
+        case .limited:
+            return "limited"
         }
     }
 }

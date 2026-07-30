@@ -92,7 +92,23 @@
 				<key>NSTemporaryExceptionRequiresForwardSecrecy</key>
 				<true/>
 			</dict>
+			<key>firebasestorage.app</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSTemporaryExceptionMinimumTLSVersion</key>
+				<string>TLSv1.2</string>
+			</dict>
 		</dict>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.240352512976-8s6n0hnbfv4ik6skkoapql1gcidnrkvf</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

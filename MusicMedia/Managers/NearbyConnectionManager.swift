@@ -5,7 +5,12 @@ import Combine
 @MainActor
 class NearbyConnectionManager: NSObject, ObservableObject {
     // Published properties for UI updates
-    @Published private(set) var nearbyUsers: [String: Song] = [:] // deviceID: Song
+    @Published private(set) var nearbyUsers: [String: NearbyListeningUpdate] = [:] // peerID: listening update
+    
+    private var lastBroadcastTime: Date = .distantPast
+    private let broadcastInterval: TimeInterval = 3.0
+    private var currentUsername: String?
+    private var currentProfileImageUrl: String?
     @Published private(set) var connectedPeers: [MCPeerID] = []
     
     // MultipeerConnectivity properties
@@ -199,29 +204,74 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         }
     }
     
-    func updateCurrentSong(_ song: Song?) {
-        print("🎵 Updating current song: \(song?.title ?? "nil")")
-        currentSong = song
+    func updateUserProfile(username: String?, profileImageUrl: String?) {
+        currentUsername = username
+        currentProfileImageUrl = profileImageUrl
         
-        // Allow simulator to receive songs but only real devices send song updates
-        #if targetEnvironment(simulator)
-        print("📱 Running in simulator - will receive songs but not send them")
-        #else
-        print("📡 Broadcasting song update to \(connectedPeers.count) peers")
-        sendSongUpdate()
+        #if !targetEnvironment(simulator)
+        if currentSong != nil {
+            sendSongUpdate()
+        }
         #endif
     }
     
+    func updateCurrentSong(_ song: Song?) {
+        print("🎵 Updating current song: \(song?.title ?? "nil")")
+        let previousSongId = currentSong?.id
+        currentSong = song
+        
+        #if targetEnvironment(simulator)
+        print("📱 Running in simulator - will receive songs but not send them")
+        #else
+        let songChanged = previousSongId != song?.id
+        let shouldRebroadcast = song == nil
+            || songChanged
+            || Date().timeIntervalSince(lastBroadcastTime) >= broadcastInterval
+        
+        guard shouldRebroadcast else { return }
+        
+        print("📡 Broadcasting song update to \(connectedPeers.count) peers")
+        sendSongUpdate()
+        lastBroadcastTime = Date()
+        #endif
+    }
+    
+    private func makeBroadcast() -> NearbySongBroadcast? {
+        guard let song = currentSong else { return nil }
+        let username = currentUsername ?? myPeerId.displayName
+        return NearbySongBroadcast(
+            song: song,
+            username: username,
+            profileImageUrl: currentProfileImageUrl
+        )
+    }
+    
     private func sendSongUpdate() {
-        guard let songData = try? JSONEncoder().encode(currentSong) else {
-            print("❌ Failed to encode song")
+        if currentSong == nil {
+            sendSongClear()
             return
         }
         
+        guard let broadcast = makeBroadcast(),
+              let songData = try? JSONEncoder().encode(broadcast) else {
+            print("❌ Failed to encode song broadcast")
+            return
+        }
+        
+        sendData(songData)
+    }
+    
+    private func sendSongClear() {
+        let payload = ["type": "songClear"] as [String: String]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        sendData(data)
+    }
+    
+    private func sendData(_ data: Data) {
         for peer in session.connectedPeers {
             do {
                 print("📤 Sending song update to peer: \(peer.displayName)")
-                try session.send(songData, toPeers: [peer], with: .reliable)
+                try session.send(data, toPeers: [peer], with: .reliable)
                 updateLastSuccessfulSendTime(for: peer)
                 print("✅ Successfully sent song update to: \(peer.displayName)")
             } catch {
@@ -305,7 +355,7 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     
                     // Only send current song if we're not in simulator
                     #if !targetEnvironment(simulator)
-                    if let songData = try? JSONEncoder().encode(currentSong) {
+                    if let songData = try? JSONEncoder().encode(makeBroadcast()) {
                         print("📤 Sending current song to newly connected peer")
                         try? session.send(songData, toPeers: [peerID], with: .reliable)
                     }
@@ -339,12 +389,33 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     return
                 }
                 
-                let song = try JSONDecoder().decode(Song.self, from: data)
-                print("🎵 Received song update from \(peerID.displayName): \(song.title)")
-                nearbyUsers[peerID.displayName] = song
+                if let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   dict["type"] as? String == "songClear" {
+                    print("🛑 Received song clear from: \(peerID.displayName)")
+                    nearbyUsers.removeValue(forKey: peerID.displayName)
+                    updateLastSuccessfulSendTime(for: peerID)
+                    return
+                }
+                
+                if let broadcast = try? JSONDecoder().decode(NearbySongBroadcast.self, from: data) {
+                    print("🎵 Received song update from \(broadcast.username): \(broadcast.song.title)")
+                    nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
+                        username: broadcast.username,
+                        profileImageUrl: broadcast.profileImageUrl,
+                        song: broadcast.song
+                    )
+                } else {
+                    let song = try JSONDecoder().decode(Song.self, from: data)
+                    print("🎵 Received legacy song update from \(peerID.displayName): \(song.title)")
+                    nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
+                        username: peerID.displayName,
+                        profileImageUrl: nil,
+                        song: song
+                    )
+                }
                 updateLastSuccessfulSendTime(for: peerID)
                 print("📊 Current nearby users count: \(nearbyUsers.count)")
-                print("🎵 Current nearby songs: \(nearbyUsers.map { "\($0.key): \($0.value.title)" }.joined(separator: ", "))")
+                print("🎵 Current nearby songs: \(nearbyUsers.map { "\($0.key): \($0.value.song.title)" }.joined(separator: ", "))")
             } catch {
                 print("❌ Error processing data from \(peerID.displayName): \(error)")
                 if let str = String(data: data, encoding: .utf8) {

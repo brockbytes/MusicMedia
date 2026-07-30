@@ -5,6 +5,7 @@ struct AddFriendView: View {
     @EnvironmentObject var authManager: AuthManager
     @State private var searchText = ""
     @State private var searchResults: [User] = []
+    @State private var pendingRequestUserIds: Set<String> = []
     @State private var isSearching = false
     @State private var showError = false
     @State private var errorMessage = ""
@@ -37,67 +38,29 @@ struct AddFriendView: View {
                 } else {
                     Section {
                         ForEach(searchResults) { user in
-                            HStack {
-                                // Profile Image
-                                if let profileImageUrl = user.profileImageUrl,
-                                   let url = URL(string: profileImageUrl) {
-                                    AsyncImage(url: url) { image in
-                                        image
-                                            .resizable()
-                                            .aspectRatio(contentMode: .fill)
-                                            .frame(width: 40, height: 40)
-                                            .clipShape(Circle())
-                                    } placeholder: {
-                                        Image(systemName: "person.circle.fill")
-                                            .resizable()
-                                            .frame(width: 40, height: 40)
+                            HStack(spacing: 12) {
+                                ProfileAvatarView(
+                                    profileImageUrl: user.profileImageUrl,
+                                    size: 40
+                                )
+                                
+                                NavigationLink {
+                                    UserProfileView(user: user)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(user.displayName)
+                                            .font(.body)
+                                            .foregroundColor(.primary)
+                                        Text(user.username)
+                                            .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
-                                } else {
-                                    Image(systemName: "person.circle.fill")
-                                        .resizable()
-                                        .frame(width: 40, height: 40)
-                                        .foregroundColor(.secondary)
                                 }
+                                .buttonStyle(.plain)
                                 
-                                // User Info
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(user.displayName)
-                                        .font(.body)
-                                    Text(user.username)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
+                                Spacer(minLength: 0)
                                 
-                                Spacer()
-                                
-                                // Add Friend Button
-                                if user.isFriend {
-                                    Text("Friends")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Color.secondary.opacity(0.1))
-                                        .cornerRadius(20)
-                                } else if user.friendRequestSent {
-                                    Text("Requested")
-                                        .font(.caption)
-                                        .foregroundColor(.blue)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Color.blue.opacity(0.1))
-                                        .cornerRadius(20)
-                                } else {
-                                    Button(action: { sendFriendRequest(to: user) }) {
-                                        Text("Add")
-                                            .font(.caption)
-                                            .fontWeight(.medium)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
+                                friendAction(for: user)
                             }
                             .padding(.vertical, 4)
                         }
@@ -114,11 +77,52 @@ struct AddFriendView: View {
                     }
                 }
             }
+            .task {
+                await loadPendingRequests()
+            }
             .alert("Error", isPresented: $showError) {
                 Button("OK", role: .cancel) { }
             } message: {
                 Text(errorMessage)
             }
+        }
+    }
+    
+    @ViewBuilder
+    private func friendAction(for user: User) -> some View {
+        if user.id == authManager.currentUser?.id {
+            EmptyView()
+        } else if authManager.isFriend(user) {
+            Text("Friends")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.secondary.opacity(0.1))
+                .cornerRadius(20)
+        } else if let userId = user.id, pendingRequestUserIds.contains(userId) {
+            Text("Requested")
+                .font(.caption)
+                .foregroundColor(.blue)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.blue.opacity(0.1))
+                .cornerRadius(20)
+        } else {
+            Button(action: { sendFriendRequest(to: user) }) {
+                Text("Add")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+    
+    private func loadPendingRequests() async {
+        if let pending = try? await authManager.fetchOutgoingPendingRequestUserIds() {
+            pendingRequestUserIds = pending
         }
     }
     
@@ -131,7 +135,10 @@ struct AddFriendView: View {
         isSearching = true
         Task {
             do {
-                searchResults = try await authManager.searchUsers(matching: searchText)
+                async let resultsTask = authManager.searchUsers(matching: searchText)
+                async let pendingTask = authManager.fetchOutgoingPendingRequestUserIds()
+                searchResults = try await resultsTask
+                pendingRequestUserIds = try await pendingTask
             } catch {
                 errorMessage = error.localizedDescription
                 showError = true
@@ -141,20 +148,16 @@ struct AddFriendView: View {
     }
     
     private func sendFriendRequest(to user: User) {
+        guard let userId = user.id else { return }
+        
         Task {
             do {
                 try await authManager.sendFriendRequest(to: user)
-                // Update the search results to reflect the sent request
-                if let index = searchResults.firstIndex(where: { $0.id == user.id }) {
-                    var updatedUser = searchResults[index]
-                    // Since friendRequestSent is computed, we'll need to update the underlying data
-                    // that determines this state
-                    searchResults[index] = updatedUser
-                }
+                pendingRequestUserIds.insert(userId)
             } catch {
                 errorMessage = error.localizedDescription
                 showError = true
             }
         }
     }
-} 
+}

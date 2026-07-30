@@ -2,7 +2,10 @@ import SwiftUI
 
 struct NearbyView: View {
     @EnvironmentObject var musicManager: MusicManager
+    @EnvironmentObject var locationManager: LocationManager
+    @EnvironmentObject var permissionsManager: PermissionsManager
     @StateObject private var viewModel = ViewModel()
+    @State private var selectedProfile: ProfilePresentation?
     
     var body: some View {
         NavigationView {
@@ -14,13 +17,19 @@ struct NearbyView: View {
                 let _ = print("🔄 NearbyView updating - Users count: \(nearbyUsers.count)")
                 
                 if !isEmpty {
-                    ForEach(Array(nearbyUsers), id: \.key) { userId, song in
-                        let _ = print("📱 Displaying user: \(userId) with song: \(song.title)")
+                    ForEach(Array(nearbyUsers), id: \.key) { _, update in
+                        let _ = print("📱 Displaying user: \(update.username) with song: \(update.song.title)")
                         UserSongListItem(
-                            song: song,
-                            username: userId,
-                            profileImage: nil,
-                            timestamp: song.playbackDate
+                            song: update.song,
+                            username: update.username,
+                            profileImageUrl: update.profileImageUrl,
+                            timestamp: update.song.playbackDate,
+                            onViewProfile: {
+                                selectedProfile = ProfilePresentation(
+                                    username: update.username,
+                                    currentlyPlaying: update.song
+                                )
+                            }
                         )
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
@@ -35,8 +44,27 @@ struct NearbyView: View {
             }
             .listStyle(.plain)
             .navigationTitle("Nearby")
+            .sheet(item: $selectedProfile) { profile in
+                NavigationView {
+                    UserProfileView(
+                        username: profile.username,
+                        currentlyPlaying: profile.currentlyPlaying
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("Done") {
+                                selectedProfile = nil
+                            }
+                        }
+                    }
+                }
+            }
             .onAppear {
-                viewModel.startUpdateTimer(nearbyManager: musicManager.nearbyManager)
+                permissionsManager.requestLocationPermissionIfNeeded()
+                locationManager.startUpdatingLocation()
+            }
+            .onDisappear {
+                locationManager.stopUpdatingLocation()
             }
         }
     }
@@ -47,9 +75,11 @@ struct NearbyView: View {
         func startUpdateTimer(nearbyManager: NearbyConnectionManager) {
             timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                print("🔍 Checking nearby users - count: \(nearbyManager.nearbyUsers.count)")
-                print("🎵 Current songs: \(nearbyManager.nearbyUsers.map { "\($0.key): \($0.value.title)" }.joined(separator: ", "))")
-                self?.objectWillChange.send()
+                Task { @MainActor in
+                    print("🔍 Checking nearby users - count: \(nearbyManager.nearbyUsers.count)")
+                    print("🎵 Current songs: \(nearbyManager.nearbyUsers.map { "\($0.key): \($0.value.song.title)" }.joined(separator: ", "))")
+                    self?.objectWillChange.send()
+                }
             }
         }
         

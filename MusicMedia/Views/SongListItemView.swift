@@ -3,8 +3,10 @@ import SwiftUI
 struct UserSongListItem: View {
     let song: Song
     let username: String
-    let profileImage: Image?
+    let profileImageUrl: String?
     let timestamp: Date
+    var showsProfileActions: Bool = true
+    var onViewProfile: (() -> Void)? = nil
     
     var body: some View {
         HStack(spacing: 12) {
@@ -39,19 +41,9 @@ struct UserSongListItem: View {
                     .lineLimit(1)
                 
                 HStack(spacing: 6) {
-                    // Profile image or fallback
-                    if let profileImage = profileImage {
-                        profileImage
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 16, height: 16)
-                            .clipShape(Circle())
-                    } else {
-                        Image(systemName: "person.circle.fill")
-                            .resizable()
-                            .frame(width: 16, height: 16)
-                            .foregroundColor(.secondary)
-                    }
+                    profileAvatar
+                        .frame(width: 16, height: 16)
+                        .clipShape(Circle())
                     
                     Text(username)
                         .font(.caption)
@@ -69,26 +61,49 @@ struct UserSongListItem: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             
             // More button
-            Menu {
-                Button(action: {
-                    // Add view profile action
-                }) {
-                    Label("View Profile", systemImage: "person")
+            if showsProfileActions {
+                Menu {
+                    Button(action: { onViewProfile?() }) {
+                        Label("View Profile", systemImage: "person")
+                    }
+                    
+                    Button(action: {
+                        // Add to playlist action
+                    }) {
+                        Label("Add to Playlist", systemImage: "plus")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                        .frame(width: 44, height: 44)
                 }
-                
-                Button(action: {
-                    // Add to playlist action
-                }) {
-                    Label("Add to Playlist", systemImage: "plus")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.title3)
-                    .foregroundColor(.secondary)
-                    .frame(width: 44, height: 44)
             }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
+    }
+    
+    @ViewBuilder
+    private var profileAvatar: some View {
+        if let profileImageUrl,
+           let url = URL(string: profileImageUrl) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                default:
+                    Image(systemName: "person.circle.fill")
+                        .resizable()
+                        .foregroundColor(.secondary)
+                }
+            }
+        } else {
+            Image(systemName: "person.circle.fill")
+                .resizable()
+                .foregroundColor(.secondary)
+        }
     }
 } 

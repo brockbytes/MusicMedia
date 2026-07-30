@@ -71,13 +71,12 @@ struct EditProfileView: View {
                                 Text("Edit picture")
                                     .foregroundColor(.blue)
                             }
-                            .onChange(of: selectedImage) { newItem in
-                                Task {
-                                    if let data = try? await newItem?.loadTransferable(type: Data.self),
-                                       let uiImage = UIImage(data: data) {
-                                        await MainActor.run {
-                                            imageToEdit = uiImage
-                                            showingCropView = true
+                            .onChange(of: selectedImage) { oldValue, newValue in
+                                if let newValue = newValue {
+                                    Task {
+                                        if let data = try? await newValue.loadTransferable(type: Data.self),
+                                           let image = UIImage(data: data) {
+                                            await updateProfileImage(with: image)
                                         }
                                     }
                                 }

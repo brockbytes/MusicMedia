@@ -9,6 +9,10 @@ struct SettingsView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var isSigningOut = false
+    @State private var showDeleteAccountAlert = false
+    @State private var isDeletingAccount = false
+    @State private var showPasswordPrompt = false
+    @State private var password = ""
     
     var body: some View {
         List {
@@ -32,8 +36,15 @@ struct SettingsView: View {
                     HStack {
                         Text("Photo Library Access")
                         Spacer()
-                        Text(permissionsManager.permissionStatuses[.photoLibrary]?.displayText ?? "Not Set")
-                            .foregroundColor(.secondary)
+                        if permissionsManager.permissionStatuses[.photoLibrary] == .granted {
+                            Text("Granted")
+                                .foregroundColor(.green)
+                        } else if permissionsManager.permissionStatuses[.photoLibrary] == .denied {
+                            Text("Denied")
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Not Set")
+                        }
                     }
                 }
             }
@@ -46,8 +57,15 @@ struct SettingsView: View {
                     HStack {
                         Text("Music Library Access")
                         Spacer()
-                        Text(permissionsManager.permissionStatuses[.music]?.displayText ?? "Not Set")
-                            .foregroundColor(.secondary)
+                        if permissionsManager.permissionStatuses[.music] == .granted {
+                            Text("Granted")
+                                .foregroundColor(.green)
+                        } else if permissionsManager.permissionStatuses[.music] == .denied {
+                            Text("Denied")
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Not Set")
+                        }
                     }
                 }
                 
@@ -63,8 +81,15 @@ struct SettingsView: View {
                     HStack {
                         Text("Location Access")
                         Spacer()
-                        Text(permissionsManager.permissionStatuses[.location]?.displayText ?? "Not Set")
-                            .foregroundColor(.secondary)
+                        if permissionsManager.permissionStatuses[.location] == .granted {
+                            Text("Granted")
+                                .foregroundColor(.green)
+                        } else if permissionsManager.permissionStatuses[.location] == .denied {
+                            Text("Denied")
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Not Set")
+                        }
                     }
                 }
                 
@@ -80,8 +105,15 @@ struct SettingsView: View {
                     HStack {
                         Text("Push Notifications")
                         Spacer()
-                        Text(permissionsManager.permissionStatuses[.notifications]?.displayText ?? "Not Set")
-                            .foregroundColor(.secondary)
+                        if permissionsManager.permissionStatuses[.notifications] == .granted {
+                            Text("Granted")
+                                .foregroundColor(.green)
+                        } else if permissionsManager.permissionStatuses[.notifications] == .denied {
+                            Text("Denied")
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Not Set")
+                        }
                     }
                 }
                 
@@ -137,10 +169,75 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(isSigningOut)
+                
+                Button(role: .destructive) {
+                    showDeleteAccountAlert = true
+                } label: {
+                    Text("Delete Account")
+                }
+                .disabled(isSigningOut || isDeletingAccount)
             }
         }
         .sheet(isPresented: $showingEditProfile) {
             EditProfileView()
+        }
+        .alert("Delete Account", isPresented: $showDeleteAccountAlert) {
+            Button("Cancel", role: .cancel) { }
+            Button("Delete", role: .destructive) {
+                isDeletingAccount = true
+                Task {
+                    do {
+                        try await authManager.deleteAccount()
+                        await MainActor.run {
+                            isDeletingAccount = false
+                            dismiss()
+                        }
+                    } catch let error as AuthError {
+                        await MainActor.run {
+                            isDeletingAccount = false
+                            if case .requiresReauthentication = error {
+                                showPasswordPrompt = true
+                            } else {
+                                errorMessage = error.localizedDescription
+                                showError = true
+                            }
+                        }
+                    } catch {
+                        await MainActor.run {
+                            isDeletingAccount = false
+                            errorMessage = error.localizedDescription
+                            showError = true
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text("This action cannot be undone. All your data will be permanently deleted. Are you sure you want to continue?")
+        }
+        .alert("Confirm Password", isPresented: $showPasswordPrompt) {
+            SecureField("Password", text: $password)
+            Button("Cancel", role: .cancel) {
+                password = ""
+            }
+            Button("Delete Account", role: .destructive) {
+                Task {
+                    do {
+                        try await authManager.reauthenticateWithPassword(password)
+                        try await authManager.deleteAccount()
+                        await MainActor.run {
+                            dismiss()
+                        }
+                    } catch {
+                        await MainActor.run {
+                            errorMessage = error.localizedDescription
+                            showError = true
+                        }
+                    }
+                }
+                password = ""
+            }
+        } message: {
+            Text("Please enter your password to delete your account.")
         }
         .alert("Error", isPresented: $showError) {
             Button("OK", role: .cancel) { }
@@ -165,9 +262,10 @@ extension PermissionStatus {
     var displayText: String {
         switch self {
         case .notDetermined: return "Not Set"
-        case .authorized: return "Allowed"
+        case .granted: return "Allowed"
         case .denied: return "Denied"
         case .restricted: return "Restricted"
+        case .limited: return "Limited"
         }
     }
 } 
