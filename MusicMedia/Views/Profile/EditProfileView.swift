@@ -71,12 +71,15 @@ struct EditProfileView: View {
                                 Text("Edit picture")
                                     .foregroundColor(.blue)
                             }
-                            .onChange(of: selectedImage) { oldValue, newValue in
-                                if let newValue = newValue {
-                                    Task {
-                                        if let data = try? await newValue.loadTransferable(type: Data.self),
-                                           let image = UIImage(data: data) {
-                                            await updateProfileImage(with: image)
+                            .onChange(of: selectedImage) { _, newValue in
+                                guard let newValue else { return }
+                                
+                                Task {
+                                    if let data = try? await newValue.loadTransferable(type: Data.self),
+                                       let image = UIImage(data: data) {
+                                        await MainActor.run {
+                                            imageToEdit = image
+                                            showingCropView = true
                                         }
                                     }
                                 }
@@ -122,7 +125,10 @@ struct EditProfileView: View {
                 _ = await permissionsManager.requestPhotoLibraryPermissionIfNeeded()
             }
         }
-        .sheet(isPresented: $showingCropView) {
+        .fullScreenCover(isPresented: $showingCropView, onDismiss: {
+            selectedImage = nil
+            imageToEdit = nil
+        }) {
             if let image = imageToEdit {
                 ImageCropView(
                     initialImage: image,
@@ -130,7 +136,6 @@ struct EditProfileView: View {
                         Task {
                             await updateProfileImage(with: croppedImage)
                         }
-                        showingCropView = false
                     }
                 )
             }
