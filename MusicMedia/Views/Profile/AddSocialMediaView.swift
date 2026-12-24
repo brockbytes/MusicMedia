@@ -32,14 +32,13 @@ struct AddSocialMediaView: View {
                 Button("Save") {
                     onSave(username)
                 }
-                .disabled(username.isEmpty)
             }
         }
     }
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         AddSocialMediaView(
             platform: "Instagram",
             username: "",

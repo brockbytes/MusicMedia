@@ -1,17 +1,16 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 
 struct EditProfileView: View {
     @EnvironmentObject var authManager: AuthManager
-    @EnvironmentObject var permissionsManager: PermissionsManager
     @Environment(\.dismiss) private var dismiss
-    @State private var showingBannerSheet = false
     @State private var selectedImage: PhotosPickerItem?
     @State private var displayName: String = ""
     @State private var username: String = ""
     @State private var bio: String = ""
+    @State private var socialMediaLinks: [String: String] = [:]
     @State private var isLoading = false
-    @State private var showingSocialMediaLinks = false
     @State private var showingCropView = false
     @State private var imageToEdit: UIImage?
     @State private var profileImage: UIImage?
@@ -21,239 +20,194 @@ struct EditProfileView: View {
     
     var body: some View {
         List {
-            Section {
-                HStack {
-                    Spacer()
-                    VStack {
-                        if let profileImage = profileImage {
-                            Image(uiImage: profileImage)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: 100, height: 100)
-                                .clipShape(Circle())
-                        } else if let user = authManager.currentUser, let profileImageUrl = user.profileImageUrl {
-                            AsyncImage(url: URL(string: profileImageUrl)) { phase in
-                                switch phase {
-                                case .empty:
-                                    ProgressView()
-                                        .frame(width: 100, height: 100)
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                        .frame(width: 100, height: 100)
-                                        .clipShape(Circle())
-                                case .failure:
-                                    Image(systemName: "person.circle.fill")
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fit)
-                                        .frame(width: 100, height: 100)
-                                        .foregroundColor(.gray)
-                                @unknown default:
-                                    EmptyView()
+                Section {
+                    HStack {
+                        Spacer()
+                        VStack {
+                            if let profileImage = profileImage {
+                                Image(uiImage: profileImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 100, height: 100)
+                                    .clipShape(Circle())
+                            } else {
+                                ProfileAvatarView(
+                                    profileImageUrl: authManager.currentUser?.profileImageUrl,
+                                    size: 100
+                                )
+                            }
+                            
+                            if isLoading {
+                                ProgressView()
+                                    .padding(.top, 8)
+                            } else {
+                                PhotosPicker(selection: $selectedImage,
+                                           matching: .images,
+                                           photoLibrary: .shared()) {
+                                    Text("Edit picture")
+                                        .foregroundStyle(.tint)
                                 }
-                            }
-                        } else {
-                            Image(systemName: "person.circle.fill")
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 100, height: 100)
-                                .foregroundColor(.gray)
-                        }
-                        
-                        if isLoading {
-                            ProgressView()
-                                .padding(.top, 8)
-                        } else {
-                            PhotosPicker(selection: $selectedImage,
-                                       matching: .images,
-                                       photoLibrary: .shared()) {
-                                Text("Edit picture")
-                                    .foregroundColor(.blue)
-                            }
-                            .onChange(of: selectedImage) { _, newValue in
-                                guard let newValue else { return }
-                                
-                                Task {
-                                    if let data = try? await newValue.loadTransferable(type: Data.self),
-                                       let image = UIImage(data: data) {
-                                        await MainActor.run {
-                                            imageToEdit = image
-                                            showingCropView = true
+                                .onChange(of: selectedImage) { _, newValue in
+                                    guard let newValue else { return }
+                                    
+                                    Task {
+                                        if let data = try? await newValue.loadTransferable(type: Data.self),
+                                           let image = UIImage(data: data) {
+                                            await MainActor.run {
+                                                imageToEdit = image
+                                                showingCropView = true
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        Spacer()
                     }
-                    Spacer()
                 }
-            }
-            
-            Section {
-                TextField("Display Name", text: $displayName)
-                TextField("Username", text: $username)
-                    .autocapitalization(.none)
-                    .autocorrectionDisabled()
-                TextField("Bio", text: $bio, axis: .vertical)
-                    .lineLimit(3...6)
-            }
-            
-            Section {
-                NavigationLink {
-                    SocialMediaLinksView()
-                } label: {
-                    Label("Social Media Links", systemImage: "link")
-                }
-            }
-        }
-        .navigationTitle("Edit Profile")
-        .navigationBarItems(
-            leading: Button("Cancel") { dismiss() },
-            trailing: Button("Done") { saveChanges() }
-        )
-        .disabled(isLoading)
-        .onAppear {
-            if let user = authManager.currentUser {
-                displayName = user.displayName
-                username = user.username
-                bio = user.bio ?? ""
-            }
-            
-            // Check photo library permission on appear
-            Task {
-                _ = await permissionsManager.requestPhotoLibraryPermissionIfNeeded()
-            }
-        }
-        .fullScreenCover(isPresented: $showingCropView, onDismiss: {
-            selectedImage = nil
-            imageToEdit = nil
-        }) {
-            if let image = imageToEdit {
-                ImageCropView(
-                    initialImage: image,
-                    onCrop: { croppedImage in
-                        Task {
-                            await updateProfileImage(with: croppedImage)
+                
+                Section {
+                    TextField("Display Name", text: $displayName)
+                    TextField("Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Bio", text: $bio, axis: .vertical)
+                        .lineLimit(3...6)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(AuthManager.usernameRequirementMessage)
+                        if usernameChanged && !AuthManager.isValidUsername(username.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                            Text("Choose a valid username before saving.")
+                                .foregroundStyle(.red)
                         }
                     }
-                )
+                }
+                
+                Section {
+                    NavigationLink {
+                        SocialMediaLinksView(socialMediaLinks: $socialMediaLinks)
+                    } label: {
+                        Label("Social Media Links", systemImage: "link")
+                    }
+                }
             }
-        }
-        .alert("Error", isPresented: $showError) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text(errorMessage ?? "An unknown error occurred")
+            .navigationTitle("Edit Profile")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { saveChanges() }
+                        .disabled(isLoading || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (usernameChanged && !AuthManager.isValidUsername(username.trimmingCharacters(in: .whitespacesAndNewlines))))
+                }
+            }
+            .disabled(isLoading)
+            .onAppear {
+                loadCurrentProfile()
+            }
+            .fullScreenCover(isPresented: $showingCropView, onDismiss: {
+                selectedImage = nil
+                imageToEdit = nil
+            }) {
+                if let image = imageToEdit {
+                    ImageCropView(
+                        initialImage: image,
+                        onCrop: { croppedImage in
+                            Task {
+                                await updateProfileImage(with: croppedImage)
+                            }
+                        }
+                    )
+                }
+            }
+            .alert("Error", isPresented: $showError) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(errorMessage ?? "An unknown error occurred")
+            }
+    }
+    
+    private var usernameChanged: Bool {
+        let current = authManager.currentUser?.username ?? ""
+        return username.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(current) != .orderedSame
+    }
+    
+    private func loadCurrentProfile() {
+        if let user = authManager.currentUser {
+            displayName = user.displayName
+            username = user.username
+            bio = user.bio ?? ""
+            socialMediaLinks = user.socialMediaLinks
         }
     }
     
     private func saveChanges() {
         Task {
+            isLoading = true
             do {
-                try await authManager.updateUserProfile(fields: [
-                    "displayName": displayName,
-                    "username": username,
-                    "bio": bio
-                ])
-                await MainActor.run {
-                    dismiss()
-                }
+                try await authManager.saveProfile(
+                    displayName: displayName,
+                    username: username,
+                    bio: bio,
+                    socialMediaLinks: socialMediaLinks
+                )
+                dismiss()
             } catch {
-                print("Error saving profile changes: \(error)")
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    showError = true
-                }
+                errorMessage = error.localizedDescription
+                showError = true
             }
+            isLoading = false
         }
     }
     
     private func updateProfileImage(with image: UIImage) async {
-        print("🖼️ Starting profile image update process")
-        
-        // Wait for a short delay to ensure user data is loaded
-        try? await Task.sleep(nanoseconds: 500_000_000) // 0.5 seconds
-        
-        guard let user = authManager.currentUser else {
-            print("❌ Cannot update profile image: No user data available")
-            await MainActor.run {
-                errorMessage = "Unable to update profile image: User data not loaded"
-                showError = true
-            }
+        guard let userId = authManager.currentUser?.id else {
+            errorMessage = "Unable to update profile image: Please try signing out and back in"
+            showError = true
             return
         }
         
-        guard let userId = user.id else {
-            print("❌ Cannot update profile image: No user ID available")
-            await MainActor.run {
-                errorMessage = "Unable to update profile image: Please try signing out and back in"
-                showError = true
-            }
-            return
-        }
-        
-        print("🖼️ Current user ID: \(userId)")
-        print("🖼️ Current profile image URL: \(user.profileImageUrl ?? "nil")")
-        
-        await MainActor.run {
-            isLoading = true
-            profileImage = image // Show the cropped image immediately
-            print("🖼️ Set temporary profile image in UI")
-        }
+        isLoading = true
+        profileImage = image
         
         do {
-            if let imageData = image.jpegData(compressionQuality: 0.8) {
-                print("🖼️ Successfully converted image to JPEG data. Size: \(imageData.count) bytes")
-                if let imageUrl = try await storageManager.uploadProfileImage(data: imageData, userId: userId) {
-                    print("🖼️ Successfully uploaded image to Firebase Storage. URL: \(imageUrl)")
-                    try await authManager.updateUserProfile(fields: ["profileImageUrl": imageUrl])
-                    print("🖼️ Successfully updated user profile with new image URL")
-                    
-                    // Force a refresh of the user data
-                    print("🖼️ Refreshing user data after profile image update")
-                    try await authManager.refreshUserData(userId: userId)
-                    print("🖼️ Successfully refreshed user data")
-                    print("🖼️ New profile image URL: \(authManager.currentUser?.profileImageUrl ?? "nil")")
-                    
-                    // Ensure the UI is updated with the new image
-                    await MainActor.run {
-                        if let user = authManager.currentUser {
-                            displayName = user.displayName
-                            username = user.username
-                            bio = user.bio ?? ""
-                        }
-                    }
-                } else {
-                    await MainActor.run {
-                        errorMessage = "Failed to upload image"
-                        showError = true
-                    }
-                }
-            } else {
-                await MainActor.run {
-                    errorMessage = "Failed to process image"
-                    showError = true
-                }
+            guard let imageData = Self.jpegData(from: image) else {
+                throw AuthError.unknown(message: "Failed to process image")
             }
+            guard let imageUrl = try await storageManager.uploadProfileImage(data: imageData, userId: userId) else {
+                throw AuthError.unknown(message: "Failed to upload image")
+            }
+            try await authManager.updateUserProfile(fields: ["profileImageUrl": imageUrl])
         } catch {
-            print("❌ Error updating profile image: \(error)")
-            await MainActor.run {
-                errorMessage = error.localizedDescription
-                showError = true
-            }
+            errorMessage = error.localizedDescription
+            showError = true
         }
         
-        await MainActor.run {
-            isLoading = false
-            print("🖼️ Finished profile image update process")
+        isLoading = false
+    }
+    
+    private static func jpegData(from image: UIImage) -> Data? {
+        let maxDimension: CGFloat = 1024
+        let longestSide = max(image.size.width, image.size.height)
+        let scale = longestSide > maxDimension ? maxDimension / longestSide : 1
+        let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let flattened = renderer.image { _ in
+            UIColor.white.setFill()
+            UIRectFill(CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
+        
+        return flattened.jpegData(compressionQuality: 0.8)
     }
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         EditProfileView()
             .environmentObject(AuthManager())
-            .environmentObject(PermissionsManager())
     }
-} 
+}

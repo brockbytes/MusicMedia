@@ -11,6 +11,10 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private let broadcastInterval: TimeInterval = 3.0
     private var currentUsername: String?
     private var currentProfileImageUrl: String?
+    private var currentUserId: String?
+    private var friendIds: Set<String> = []
+    private var listeningPrivacy: User.ListeningPrivacy = .public_
+    private var hasStarted = false
     @Published private(set) var connectedPeers: [MCPeerID] = []
     
     // MultipeerConnectivity properties
@@ -22,6 +26,18 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     
     // Current song to share
     private var currentSong: Song?
+    private var isSharingEnabled = true
+    
+    func setSharingEnabled(_ enabled: Bool) {
+        isSharingEnabled = enabled
+        if enabled {
+            if currentSong != nil {
+                sendSongUpdate()
+            }
+        } else {
+            sendSongClear()
+        }
+    }
     
     private var reconnectionTimer: Timer?
     private var isInBackground = false
@@ -30,7 +46,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     
     private var heartbeatTimer: Timer?
-    private let heartbeatInterval: TimeInterval = 1.0
+    private let heartbeatInterval: TimeInterval = 8.0
     private var lastHeartbeatTime: Date = Date()
     private let connectionTimeout: TimeInterval = 10.0
     private var peerLastSuccessfulSendTimes: [MCPeerID: Date] = [:]
@@ -47,22 +63,24 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     override init() {
         // Create a unique identifier for this device
         let deviceName = UIDevice.current.name
+        let uniqueSuffix = String(UUID().uuidString.prefix(4))
         #if targetEnvironment(simulator)
-        myPeerId = MCPeerID(displayName: "Simulator-\(deviceName)")
+        myPeerId = MCPeerID(displayName: "Simulator-\(deviceName)-\(uniqueSuffix)")
         #else
-        myPeerId = MCPeerID(displayName: deviceName)
+        myPeerId = MCPeerID(displayName: "\(deviceName)-\(uniqueSuffix)")
         #endif
         
         print("🔍 Initializing NearbyConnectionManager with peer ID: \(myPeerId.displayName)")
         
         session = MCSession(peer: myPeerId, securityIdentity: nil, encryptionPreference: .required)
         
-        serviceAdvertiser = MCNearbyServiceAdvertiser(peer: myPeerId,
-                                                    discoveryInfo: nil,
-                                                    serviceType: serviceType)
+        serviceAdvertiser = MCNearbyServiceAdvertiser(
+            peer: myPeerId,
+            discoveryInfo: nil,
+            serviceType: serviceType
+        )
         
-        serviceBrowser = MCNearbyServiceBrowser(peer: myPeerId,
-                                              serviceType: serviceType)
+        serviceBrowser = MCNearbyServiceBrowser(peer: myPeerId, serviceType: serviceType)
         
         super.init()
         
@@ -70,7 +88,6 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         serviceAdvertiser.delegate = self
         serviceBrowser.delegate = self
         
-        startServices()
         setupNotifications()
         
         print("✅ NearbyConnectionManager initialized and services started")
@@ -92,20 +109,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         Task { @MainActor in
             isInBackground = true
             print("NearbyConnectionManager: App entered background")
-            
-            backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
-                Task { @MainActor [weak self] in
-                    await self?.endBackgroundTask()
-                }
-            }
-            
-            // Keep everything running in background
-            startHeartbeat() // Restart heartbeat timer
-            
-            // Send current song state immediately
-            if let currentSong = currentSong {
-                updateCurrentSong(currentSong)
-            }
+            stopServicesKeepingSession()
         }
     }
     
@@ -117,7 +121,9 @@ class NearbyConnectionManager: NSObject, ObservableObject {
             // End background task if it's running
             await endBackgroundTask()
             
-            startServices()
+            if hasStarted {
+                restartDiscovery()
+            }
         }
     }
     
@@ -128,7 +134,37 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         }
     }
     
+    func startIfNeeded() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        restartDiscovery()
+    }
+    
+    func stop() {
+        hasStarted = false
+        serviceAdvertiser.stopAdvertisingPeer()
+        serviceBrowser.stopBrowsingForPeers()
+        session.disconnect()
+        nearbyUsers.removeAll()
+        connectedPeers.removeAll()
+    }
+    
+    func updateIdentity(userId: String?, friendIds: Set<String>, privacy: User.ListeningPrivacy) {
+        let shouldRestart = currentUserId != userId
+            || listeningPrivacy != privacy
+            || self.friendIds != friendIds
+        currentUserId = userId
+        self.friendIds = friendIds
+        listeningPrivacy = privacy
+        setSharingEnabled(privacy != .private_)
+        
+        if shouldRestart, hasStarted, !isInBackground {
+            restartDiscovery()
+        }
+    }
+    
     private func startServices() {
+        guard !isInBackground else { return }
         print("🚀 Starting nearby services...")
         print("📡 Starting advertising as: \(myPeerId.displayName)")
         serviceAdvertiser.startAdvertisingPeer()
@@ -138,6 +174,34 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         
         startHeartbeat()
         print("✅ All services started")
+    }
+    
+    private func stopServicesKeepingSession() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+        serviceAdvertiser.stopAdvertisingPeer()
+        serviceBrowser.stopBrowsingForPeers()
+    }
+    
+    private func restartDiscovery() {
+        stopServicesKeepingSession()
+        serviceAdvertiser = MCNearbyServiceAdvertiser(
+            peer: myPeerId,
+            discoveryInfo: discoveryInfo(),
+            serviceType: serviceType
+        )
+        serviceAdvertiser.delegate = self
+        serviceBrowser = MCNearbyServiceBrowser(peer: myPeerId, serviceType: serviceType)
+        serviceBrowser.delegate = self
+        startServices()
+    }
+    
+    private func discoveryInfo() -> [String: String]? {
+        guard let currentUserId else { return nil }
+        return [
+            "uid": currentUserId,
+            "privacy": listeningPrivacy.rawValue
+        ]
     }
     
     private func startHeartbeat() {
@@ -220,6 +284,11 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         let previousSongId = currentSong?.id
         currentSong = song
         
+        guard isSharingEnabled else {
+            sendSongClear()
+            return
+        }
+        
         #if targetEnvironment(simulator)
         print("📱 Running in simulator - will receive songs but not send them")
         #else
@@ -241,6 +310,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         let username = currentUsername ?? myPeerId.displayName
         return NearbySongBroadcast(
             song: song,
+            userId: currentUserId,
             username: username,
             profileImageUrl: currentProfileImageUrl
         )
@@ -268,7 +338,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     }
     
     private func sendData(_ data: Data) {
-        for peer in session.connectedPeers {
+        for peer in session.connectedPeers where shouldShare(with: peer) {
             do {
                 print("📤 Sending song update to peer: \(peer.displayName)")
                 try session.send(data, toPeers: [peer], with: .reliable)
@@ -279,6 +349,42 @@ class NearbyConnectionManager: NSObject, ObservableObject {
                 handleConnectionFailure()
             }
         }
+    }
+    
+    private var peerUserIds: [String: String] = [:]
+    private var peerPrivacy: [String: User.ListeningPrivacy] = [:]
+    
+    private func rememberPeer(_ peerID: MCPeerID, discoveryInfo: [String: String]?) {
+        if let uid = discoveryInfo?["uid"], !uid.isEmpty {
+            peerUserIds[peerID.displayName] = uid
+        }
+        if let privacy = discoveryInfo?["privacy"] {
+            peerPrivacy[peerID.displayName] = User.ListeningPrivacy(rawValue: privacy) ?? .public_
+        }
+    }
+    
+    private func shouldConnect(to peerID: MCPeerID, discoveryInfo: [String: String]?) -> Bool {
+        rememberPeer(peerID, discoveryInfo: discoveryInfo)
+        
+        let peerUid = discoveryInfo?["uid"] ?? peerUserIds[peerID.displayName]
+        let remotePrivacy = User.ListeningPrivacy(rawValue: discoveryInfo?["privacy"] ?? "") ?? peerPrivacy[peerID.displayName] ?? .public_
+        
+        if remotePrivacy == .private_ {
+            return false
+        }
+        if listeningPrivacy == .friendsOnly || remotePrivacy == .friendsOnly {
+            guard let peerUid else { return false }
+            return friendIds.contains(peerUid)
+        }
+        return true
+    }
+    
+    private func shouldShare(with peer: MCPeerID) -> Bool {
+        guard isSharingEnabled else { return false }
+        return shouldConnect(to: peer, discoveryInfo: [
+            "uid": peerUserIds[peer.displayName] ?? "",
+            "privacy": peerPrivacy[peer.displayName]?.rawValue ?? User.ListeningPrivacy.public_.rawValue
+        ])
     }
     
     private func resetReconnectionAttempts(for peer: MCPeerID) {
@@ -311,7 +417,9 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         
         try? await Task.sleep(nanoseconds: 1_000_000_000) // 1 second delay
         
-        startServices()
+        if hasStarted {
+            startServices()
+        }
         
         // Wait for potential reconnection
         try? await Task.sleep(nanoseconds: 5_000_000_000) // 5 second wait
@@ -399,15 +507,24 @@ extension NearbyConnectionManager: MCSessionDelegate {
                 
                 if let broadcast = try? JSONDecoder().decode(NearbySongBroadcast.self, from: data) {
                     print("🎵 Received song update from \(broadcast.username): \(broadcast.song.title)")
-                    nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
-                        username: broadcast.username,
-                        profileImageUrl: broadcast.profileImageUrl,
-                        song: broadcast.song
-                    )
+                    if let userId = broadcast.userId {
+                        peerUserIds[peerID.displayName] = userId
+                    }
+                    if shouldDisplayNearbyUser(userId: broadcast.userId) {
+                        nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
+                            userId: broadcast.userId,
+                            username: broadcast.username,
+                            profileImageUrl: broadcast.profileImageUrl,
+                            song: broadcast.song
+                        )
+                    } else {
+                        nearbyUsers.removeValue(forKey: peerID.displayName)
+                    }
                 } else {
                     let song = try JSONDecoder().decode(Song.self, from: data)
                     print("🎵 Received legacy song update from \(peerID.displayName): \(song.title)")
                     nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
+                        userId: nil,
                         username: peerID.displayName,
                         profileImageUrl: nil,
                         song: song
@@ -434,8 +551,10 @@ extension NearbyConnectionManager: MCSessionDelegate {
 extension NearbyConnectionManager: MCNearbyServiceAdvertiserDelegate {
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peerID: MCPeerID, withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
         print("📨 Received invitation from peer: \(peerID.displayName)")
-        invitationHandler(true, session)
-        print("✅ Automatically accepted invitation from: \(peerID.displayName)")
+        let info = context.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+        let accepted = shouldConnect(to: peerID, discoveryInfo: info)
+        invitationHandler(accepted, accepted ? session : nil)
+        print(accepted ? "✅ Accepted invitation from: \(peerID.displayName)" : "🚫 Rejected invitation from: \(peerID.displayName)")
     }
     
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
@@ -447,8 +566,21 @@ extension NearbyConnectionManager: MCNearbyServiceAdvertiserDelegate {
 extension NearbyConnectionManager: MCNearbyServiceBrowserDelegate {
     func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String : String]?) {
         print("✨ Found peer: \(peerID.displayName)")
+        guard shouldConnect(to: peerID, discoveryInfo: info) else { return }
+        // Only the peer with the lexicographically smaller name invites, so both
+        // devices do not invite each other at the same time.
+        guard myPeerId.displayName < peerID.displayName else { return }
         print("📨 Sending invitation to peer: \(peerID.displayName)")
-        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
+        let context = try? JSONEncoder().encode(discoveryInfo() ?? [:])
+        browser.invitePeer(peerID, to: session, withContext: context, timeout: 10)
+    }
+    
+    private func shouldDisplayNearbyUser(userId: String?) -> Bool {
+        if listeningPrivacy == .friendsOnly {
+            guard let userId else { return false }
+            return friendIds.contains(userId)
+        }
+        return true
     }
     
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {

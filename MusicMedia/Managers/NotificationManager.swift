@@ -17,9 +17,6 @@ class NotificationManager: NSObject, ObservableObject {
     func requestAuthorization() async throws {
         let options: UNAuthorizationOptions = [.alert, .sound, .badge]
         isAuthorized = try await notificationCenter.requestAuthorization(options: options)
-
-        // Register for remote notifications on the main thread
-        UIApplication.shared.registerForRemoteNotifications()
     }
     
     func checkAuthorization() {
@@ -31,14 +28,18 @@ class NotificationManager: NSObject, ObservableObject {
     }
     
     // Function to schedule a local notification
-    func scheduleNotification(title: String, body: String, timeInterval: TimeInterval = 1) {
+    func scheduleNotification(title: String, body: String, timeInterval: TimeInterval = 1, identifier: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: timeInterval, repeats: false)
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: trigger)
+        let request = UNNotificationRequest(
+            identifier: identifier ?? UUID().uuidString,
+            content: content,
+            trigger: trigger
+        )
         
         notificationCenter.add(request)
     }

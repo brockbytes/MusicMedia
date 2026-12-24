@@ -10,9 +10,16 @@ enum MiniPlayerStyle {
 
 struct MiniPlayerView: View {
     @EnvironmentObject var musicManager: MusicManager
+    @EnvironmentObject var listeningHistoryManager: ListeningHistoryManager
     var style: MiniPlayerStyle = .standalone
     
+    private var isCommittedListen: Bool {
+        guard let songId = musicManager.currentSong?.id else { return false }
+        return listeningHistoryManager.committedListenSongId == songId
+    }
+    
     @State private var isSkipping = false
+    @State private var showingNowPlaying = false
     
     private var track: Song? {
         musicManager.currentSong
@@ -23,6 +30,18 @@ struct MiniPlayerView: View {
             if track != nil {
                 playerContent
                     .modifier(MiniPlayerChrome(style: style))
+            }
+        }
+        .sheet(isPresented: $showingNowPlaying) {
+            NavigationStack {
+                NowPlayingView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") {
+                                showingNowPlaying = false
+                            }
+                        }
+                    }
             }
         }
     }
@@ -37,6 +56,9 @@ struct MiniPlayerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
+                .onTapGesture {
+                    showingNowPlaying = true
+                }
                 .gesture(swipeToSkipGesture)
                 
                 playbackControls
@@ -46,12 +68,17 @@ struct MiniPlayerView: View {
         .padding(.trailing, 6)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity)
+        .listenCommitGlow(isCommittedListen)
     }
     
     private var playbackControls: some View {
         HStack(spacing: 14) {
             skipButton(systemName: "backward.fill") {
                 try await musicManager.skipToPrevious()
+            }
+            
+            skipButton(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill") {
+                try await musicManager.togglePlayPause()
             }
             
             skipButton(systemName: "forward.fill") {
@@ -123,17 +150,31 @@ struct MiniPlayerView: View {
     
     private func trackText(for track: Song) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(track.title)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+            HStack(spacing: 4) {
+                Text(track.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                
+                ListenCommitIndicator(isCommitted: isCommittedListen)
+            }
             
-            Text(track.artist)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+            HStack(spacing: 4) {
+                Text(track.artist)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                
+                ElapsedPlaybackTimeView(
+                    startTime: track.playbackDate,
+                    duration: track.duration,
+                    usesLocalPlayerClock: true,
+                    font: .system(size: 12),
+                    color: .secondary
+                )
+            }
         }
     }
 }

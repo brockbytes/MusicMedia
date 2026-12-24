@@ -4,8 +4,8 @@ struct SettingsView: View {
     @EnvironmentObject var permissionsManager: PermissionsManager
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject var musicManager: MusicManager
+    @EnvironmentObject var listeningHistoryManager: ListeningHistoryManager
     @Environment(\.dismiss) private var dismiss
-    @State private var showingEditProfile = false
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var isSigningOut = false
@@ -13,187 +13,131 @@ struct SettingsView: View {
     @State private var isDeletingAccount = false
     @State private var showPasswordPrompt = false
     @State private var password = ""
+    @State private var isUpdatingPrivacy = false
+    
+    private var listeningPrivacy: Binding<User.ListeningPrivacy> {
+        Binding(
+            get: { authManager.currentUser?.listeningPrivacy ?? .public_ },
+            set: { privacy in
+                Task { await updateListeningPrivacy(privacy) }
+            }
+        )
+    }
     
     var body: some View {
-        List {
-            // Profile Section
-            Section("Profile") {
-                Button {
-                    showingEditProfile = true
-                } label: {
-                    HStack {
+        NavigationStack {
+            List {
+                Section("Profile") {
+                    NavigationLink {
+                        EditProfileView()
+                    } label: {
                         Text("Edit Profile")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundColor(.secondary)
                     }
-                }
-                .foregroundColor(.primary)
-                
-                NavigationLink {
-                    PermissionsView()
-                } label: {
-                    HStack {
-                        Text("Photo Library Access")
-                        Spacer()
-                        if permissionsManager.permissionStatuses[.photoLibrary] == .granted {
-                            Text("Granted")
-                                .foregroundColor(.green)
-                        } else if permissionsManager.permissionStatuses[.photoLibrary] == .denied {
-                            Text("Denied")
-                                .foregroundColor(.red)
-                        } else {
-                            Text("Not Set")
-                        }
-                    }
-                }
-            }
-            
-            // Music Settings
-            Section("Music") {
-                NavigationLink {
-                    PermissionsView()
-                } label: {
-                    HStack {
-                        Text("Music Library Access")
-                        Spacer()
-                        if permissionsManager.permissionStatuses[.music] == .granted {
-                            Text("Granted")
-                                .foregroundColor(.green)
-                        } else if permissionsManager.permissionStatuses[.music] == .denied {
-                            Text("Denied")
-                                .foregroundColor(.red)
-                        } else {
-                            Text("Not Set")
-                        }
-                    }
-                }
-                
-                Toggle("Show Mini Player", isOn: .constant(true))
-                    .tint(.accentColor)
-            }
-            
-            // Nearby Settings
-            Section("Nearby") {
-                NavigationLink {
-                    PermissionsView()
-                } label: {
-                    HStack {
-                        Text("Location Access")
-                        Spacer()
-                        if permissionsManager.permissionStatuses[.location] == .granted {
-                            Text("Granted")
-                                .foregroundColor(.green)
-                        } else if permissionsManager.permissionStatuses[.location] == .denied {
-                            Text("Denied")
-                                .foregroundColor(.red)
-                        } else {
-                            Text("Not Set")
-                        }
-                    }
-                }
-                
-                Toggle("Visible to Nearby Users", isOn: .constant(true))
-                    .tint(.accentColor)
-            }
-            
-            // Notifications
-            Section("Notifications") {
-                NavigationLink {
-                    PermissionsView()
-                } label: {
-                    HStack {
-                        Text("Push Notifications")
-                        Spacer()
-                        if permissionsManager.permissionStatuses[.notifications] == .granted {
-                            Text("Granted")
-                                .foregroundColor(.green)
-                        } else if permissionsManager.permissionStatuses[.notifications] == .denied {
-                            Text("Denied")
-                                .foregroundColor(.red)
-                        } else {
-                            Text("Not Set")
-                        }
-                    }
-                }
-                
-                Toggle("Friend Requests", isOn: .constant(true))
-                    .tint(.accentColor)
-                
-                Toggle("Now Playing Updates", isOn: .constant(true))
-                    .tint(.accentColor)
-            }
-            
-            // Privacy
-            Section("Privacy") {
-                Toggle("Share Listening Activity", isOn: .constant(true))
-                    .tint(.accentColor)
-                
-                Toggle("Allow Friend Requests", isOn: .constant(true))
-                    .tint(.accentColor)
-            }
-            
-            // Account
-            Section {
-                Button(role: .destructive) {
-                    isSigningOut = true
-                    Task {
-                        do {
-                            // Clear any cached data
-                            UserDefaults.standard.synchronize()
-                            // Sign out
-                            try await authManager.signOut()
-                            await MainActor.run {
-                                isSigningOut = false
-                                dismiss() // This will dismiss the settings sheet
+                    
+                    NavigationLink {
+                        PermissionsView()
+                    } label: {
+                        HStack {
+                            Text("Permissions")
+                            Spacer()
+                            if permissionNeedsAttention {
+                                Text("Needs Attention")
+                                    .foregroundStyle(.red)
                             }
-                        } catch {
-                            print("❌ Error signing out: \(error)")
-                            await MainActor.run {
+                        }
+                    }
+                }
+                
+                Section {
+                    Picker("Who can see what you play", selection: listeningPrivacy) {
+                        Text("Everyone").tag(User.ListeningPrivacy.public_)
+                        Text("Friends").tag(User.ListeningPrivacy.friendsOnly)
+                        Text("Nobody").tag(User.ListeningPrivacy.private_)
+                    }
+                    .disabled(isUpdatingPrivacy)
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("This controls whether friends, nearby listeners, or nobody can see your current song.")
+                }
+                
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Listen threshold")
+                            Spacer()
+                            Text("\(Int(listeningHistoryManager.minimumListenDuration)) seconds")
+                                .foregroundStyle(.secondary)
+                        }
+                        
+                        Slider(
+                            value: Binding(
+                                get: { listeningHistoryManager.minimumListenDuration },
+                                set: { listeningHistoryManager.updateMinimumListenDuration($0) }
+                            ),
+                            in: ListeningHistoryManager.minimumListenDurationRange,
+                            step: 1
+                        )
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Listening")
+                } footer: {
+                    Text("A song is saved to history and shown to Nearby and Friends after this much playback. Your own mini player and profile update immediately.")
+                }
+                
+                Section {
+                    Button(role: .destructive) {
+                        isSigningOut = true
+                        Task {
+                            do {
+                                try await authManager.signOut()
+                                isSigningOut = false
+                                dismiss()
+                            } catch {
                                 isSigningOut = false
                                 errorMessage = error.localizedDescription
                                 showError = true
                             }
                         }
-                    }
-                } label: {
-                    if isSigningOut {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle())
-                            Spacer()
+                    } label: {
+                        if isSigningOut {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                Spacer()
+                            }
+                        } else {
+                            Text("Sign Out")
                         }
-                    } else {
-                        Text("Sign Out")
                     }
+                    .disabled(isSigningOut)
+                    
+                    Button(role: .destructive) {
+                        showDeleteAccountAlert = true
+                    } label: {
+                        Text("Delete Account")
+                    }
+                    .disabled(isSigningOut || isDeletingAccount)
                 }
-                .disabled(isSigningOut)
-                
-                Button(role: .destructive) {
-                    showDeleteAccountAlert = true
-                } label: {
-                    Text("Delete Account")
-                }
-                .disabled(isSigningOut || isDeletingAccount)
             }
-        }
-        .sheet(isPresented: $showingEditProfile) {
-            EditProfileView()
-        }
-        .alert("Delete Account", isPresented: $showDeleteAccountAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("Delete", role: .destructive) {
-                isDeletingAccount = true
-                Task {
-                    do {
-                        try await authManager.deleteAccount()
-                        await MainActor.run {
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .alert("Delete Account", isPresented: $showDeleteAccountAlert) {
+                Button("Cancel", role: .cancel) { }
+                Button("Delete", role: .destructive) {
+                    isDeletingAccount = true
+                    Task {
+                        do {
+                            try await authManager.deleteAccount()
                             isDeletingAccount = false
                             dismiss()
-                        }
-                    } catch let error as AuthError {
-                        await MainActor.run {
+                        } catch let error as AuthError {
                             isDeletingAccount = false
                             if case .requiresReauthentication = error {
                                 showPasswordPrompt = true
@@ -201,63 +145,91 @@ struct SettingsView: View {
                                 errorMessage = error.localizedDescription
                                 showError = true
                             }
-                        }
-                    } catch {
-                        await MainActor.run {
+                        } catch {
                             isDeletingAccount = false
                             errorMessage = error.localizedDescription
                             showError = true
                         }
                     }
                 }
+            } message: {
+                Text("This action cannot be undone. All your data will be permanently deleted. Are you sure you want to continue?")
             }
-        } message: {
-            Text("This action cannot be undone. All your data will be permanently deleted. Are you sure you want to continue?")
-        }
-        .alert("Confirm Password", isPresented: $showPasswordPrompt) {
-            SecureField("Password", text: $password)
-            Button("Cancel", role: .cancel) {
-                password = ""
-            }
-            Button("Delete Account", role: .destructive) {
-                Task {
-                    do {
-                        try await authManager.reauthenticateWithPassword(password)
-                        try await authManager.deleteAccount()
-                        await MainActor.run {
+            .alert("Confirm Password", isPresented: $showPasswordPrompt) {
+                SecureField("Password", text: $password)
+                Button("Cancel", role: .cancel) {
+                    password = ""
+                }
+                Button("Delete Account", role: .destructive) {
+                    Task {
+                        do {
+                            try await authManager.reauthenticateWithPassword(password)
+                            try await authManager.deleteAccount(alreadyReauthenticated: true)
                             dismiss()
-                        }
-                    } catch {
-                        await MainActor.run {
+                        } catch {
                             errorMessage = error.localizedDescription
                             showError = true
                         }
                     }
+                    password = ""
                 }
-                password = ""
+            } message: {
+                Text("Please enter your password to delete your account.")
             }
-        } message: {
-            Text("Please enter your password to delete your account.")
+            .alert("Error", isPresented: $showError) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(errorMessage ?? "An unknown error occurred")
+            }
+            .interactiveDismissDisabled(isSigningOut)
+            .task {
+                permissionsManager.updateAllPermissionStatuses()
+            }
         }
-        .alert("Error", isPresented: $showError) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text(errorMessage ?? "An unknown error occurred")
+    }
+    
+    private var permissionNeedsAttention: Bool {
+        PermissionType.allCases.contains { type in
+            guard type != .localNetwork else { return false }
+            switch permissionsManager.permissionStatuses[type] {
+            case .denied, .restricted:
+                return true
+            default:
+                return false
+            }
         }
-        .interactiveDismissDisabled(isSigningOut)
+    }
+    
+    private func updateListeningPrivacy(_ privacy: User.ListeningPrivacy) async {
+        isUpdatingPrivacy = true
+        do {
+            try await authManager.setListeningPrivacy(privacy)
+            musicManager.nearbyManager.updateIdentity(
+                userId: authManager.currentUser?.id,
+                friendIds: authManager.friendIds,
+                privacy: privacy
+            )
+            if privacy == .private_ {
+                await authManager.updateCurrentlyPlaying(nil)
+            } else if let song = musicManager.socialCurrentlyPlaying {
+                await authManager.updateCurrentlyPlaying(song)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            showError = true
+        }
+        isUpdatingPrivacy = false
     }
 }
 
 #Preview {
-    NavigationView {
-        SettingsView()
-            .environmentObject(PermissionsManager())
-            .environmentObject(AuthManager())
-            .environmentObject(MusicManager())
-    }
+    SettingsView()
+        .environmentObject(PermissionsManager())
+        .environmentObject(AuthManager())
+        .environmentObject(MusicManager())
+        .environmentObject(ListeningHistoryManager())
 }
 
-// Add displayText extension if not already present
 extension PermissionStatus {
     var displayText: String {
         switch self {
@@ -268,4 +240,4 @@ extension PermissionStatus {
         case .limited: return "Limited"
         }
     }
-} 
+}

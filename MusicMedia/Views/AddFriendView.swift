@@ -9,15 +9,17 @@ struct AddFriendView: View {
     @State private var isSearching = false
     @State private var showError = false
     @State private var errorMessage = ""
+    @State private var searchGeneration = 0
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
                 Section {
                     TextField("Search by username or name", text: $searchText)
                         .textFieldStyle(.roundedBorder)
-                        .autocapitalization(.none)
-                        .onChange(of: searchText) { _ in
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: searchText) { _, _ in
                             searchUsers()
                         }
                 }
@@ -133,17 +135,26 @@ struct AddFriendView: View {
         }
         
         isSearching = true
+        searchGeneration += 1
+        let generation = searchGeneration
+        let query = searchText
         Task {
             do {
-                async let resultsTask = authManager.searchUsers(matching: searchText)
+                async let resultsTask = authManager.searchUsers(matching: query)
                 async let pendingTask = authManager.fetchOutgoingPendingRequestUserIds()
-                searchResults = try await resultsTask
-                pendingRequestUserIds = try await pendingTask
+                let results = try await resultsTask
+                let pending = try await pendingTask
+                guard generation == searchGeneration else { return }
+                searchResults = results
+                pendingRequestUserIds = pending
             } catch {
+                guard generation == searchGeneration else { return }
                 errorMessage = error.localizedDescription
                 showError = true
             }
-            isSearching = false
+            if generation == searchGeneration {
+                isSearching = false
+            }
         }
     }
     

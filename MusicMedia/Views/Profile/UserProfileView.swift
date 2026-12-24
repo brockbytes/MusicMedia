@@ -3,6 +3,7 @@ import SwiftUI
 struct UserProfileView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject private var musicManager: MusicManager
+    @EnvironmentObject private var activityManager: ActivityManager
     @Environment(\.dismiss) private var dismiss
     
     private let prefilledUser: User?
@@ -13,7 +14,12 @@ struct UserProfileView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var requestSent = false
+    @State private var incomingRequestPending = false
     @State private var isSendingRequest = false
+    @State private var isRemovingFriend = false
+    @State private var isRespondingToRequest = false
+    @State private var showRemoveFriendConfirmation = false
+    @State private var showError = false
     
     init(user: User, currentlyPlaying: Song? = nil) {
         self.prefilledUser = user
@@ -40,11 +46,17 @@ struct UserProfileView: View {
     }
     
     private var resolvedCurrentlyPlaying: Song? {
+        if let displayedUser, !authManager.canViewListening(of: displayedUser) {
+            return nil
+        }
         if let username = displayedUser?.username,
            let nearbySong = musicManager.nearbyManager.nearbyUsers.values.first(where: { $0.username == username })?.song {
             return nearbySong
         }
-        return currentlyPlaying
+        if let currentlyPlaying {
+            return currentlyPlaying
+        }
+        return displayedUser?.currentlyPlaying
     }
     
     var body: some View {
@@ -62,6 +74,10 @@ struct UserProfileView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         profileHeader(for: displayedUser)
+                        
+                        if !displayedUser.socialMediaLinks.isEmpty {
+                            socialLinksView(displayedUser.socialMediaLinks)
+                        }
                         
                         if !isOwnProfile {
                             friendActionButton(for: displayedUser)
@@ -87,6 +103,25 @@ struct UserProfileView: View {
         }
         .task {
             await loadProfile()
+        }
+        .confirmationDialog(
+            "Remove Friend?",
+            isPresented: $showRemoveFriendConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Remove Friend", role: .destructive) {
+                removeFriend()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            if let displayedUser {
+                Text("Remove \(displayedUser.username) from your friends? You can send a new friend request afterward.")
+            }
+        }
+        .alert("Error", isPresented: $showError) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(errorMessage ?? "Something went wrong.")
         }
     }
     
@@ -135,14 +170,16 @@ struct UserProfileView: View {
                 username: displayedUser?.username ?? "",
                 profileImageUrl: displayedUser?.profileImageUrl,
                 timestamp: song.playbackDate,
-                showsProfileActions: false
+                showsProfileActions: false,
+                showsElapsedPlaybackTime: true,
+                usesLocalPlaybackClock: isOwnProfile
             )
         }
     }
     
     @ViewBuilder
     private func friendActionButton(for user: User) -> some View {
-        Group {
+        VStack(spacing: 10) {
             if authManager.isFriend(user) {
                 Text("Friends")
                     .font(.system(size: 16, weight: .semibold))
@@ -151,6 +188,41 @@ struct UserProfileView: View {
                     .padding(.vertical, 10)
                     .background(Color.secondary.opacity(0.1))
                     .cornerRadius(8)
+                
+                Button(action: { showRemoveFriendConfirmation = true }) {
+                    Text(isRemovingFriend ? "Removing..." : "Remove Friend")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.red.opacity(0.1))
+                        .cornerRadius(8)
+                }
+                .disabled(isRemovingFriend)
+            } else if incomingRequestPending {
+                HStack(spacing: 10) {
+                    Button(action: { respondToIncomingRequest(accept: true) }) {
+                        Text(isRespondingToRequest ? "Saving..." : "Accept")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.accentColor)
+                            .cornerRadius(8)
+                    }
+                    .disabled(isRespondingToRequest)
+                    
+                    Button(action: { respondToIncomingRequest(accept: false) }) {
+                        Text("Decline")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.secondary.opacity(0.12))
+                            .cornerRadius(8)
+                    }
+                    .disabled(isRespondingToRequest)
+                }
             } else if requestSent {
                 Text("Requested")
                     .font(.system(size: 16, weight: .semibold))
@@ -188,7 +260,13 @@ struct UserProfileView: View {
         if let prefilledUser {
             user = prefilledUser
             isLoading = false
-            await loadFriendRequestState(for: prefilledUser)
+            if let userId = prefilledUser.id,
+               let fetchedUser = try? await authManager.fetchUserProfile(userId: userId) {
+                user = fetchedUser
+                await loadFriendRequestState(for: fetchedUser)
+            } else {
+                await loadFriendRequestState(for: prefilledUser)
+            }
             return
         }
         
@@ -217,6 +295,54 @@ struct UserProfileView: View {
         if let sent = try? await authManager.hasSentFriendRequest(to: userId) {
             requestSent = sent
         }
+        if let received = try? await authManager.hasReceivedFriendRequest(from: userId) {
+            incomingRequestPending = received
+        }
+    }
+    
+    private func respondToIncomingRequest(accept: Bool) {
+        guard let userId = displayedUser?.id else { return }
+        
+        isRespondingToRequest = true
+        Task {
+            do {
+                if accept {
+                    try await authManager.acceptFriendRequest(from: userId)
+                    if let currentUserId = authManager.currentUser?.id {
+                        try? await activityManager.recordFriendRequestAccepted(
+                            requesterId: userId,
+                            acceptedById: currentUserId
+                        )
+                    }
+                    incomingRequestPending = false
+                    if let refreshedUser = try? await authManager.fetchUserProfile(userId: userId) {
+                        self.user = refreshedUser
+                    }
+                } else {
+                    try await authManager.rejectFriendRequest(from: userId)
+                    incomingRequestPending = false
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                showError = true
+            }
+            isRespondingToRequest = false
+        }
+    }
+    
+    @ViewBuilder
+    private func socialLinksView(_ links: [String: String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(SocialMediaLink.platforms, id: \.self) { platform in
+                if let username = links[platform], !username.isEmpty {
+                    Label("\(platform): \(username)", systemImage: SocialMediaLink.getIcon(for: platform))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
     }
     
     private func sendFriendRequest(to user: User) {
@@ -227,8 +353,28 @@ struct UserProfileView: View {
                 requestSent = true
             } catch {
                 errorMessage = error.localizedDescription
+                showError = true
             }
             isSendingRequest = false
+        }
+    }
+    
+    private func removeFriend() {
+        guard let user = displayedUser, let userId = user.id else { return }
+        
+        isRemovingFriend = true
+        Task {
+            do {
+                try await authManager.removeFriend(userId)
+                requestSent = false
+                if let refreshedUser = try? await authManager.fetchUserProfile(userId: userId) {
+                    self.user = refreshedUser
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                showError = true
+            }
+            isRemovingFriend = false
         }
     }
 }

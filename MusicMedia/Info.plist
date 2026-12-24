@@ -21,33 +21,17 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>MusicMedia needs access to Apple Music to detect and share your currently playing songs.</string>
+	<string>MusicMedia uses Apple Music to access music in the app.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>MusicMedia uses Bluetooth to discover nearby listeners.</string>
+	<string>MusicMedia uses Bluetooth to connect with nearby devices.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>MusicMedia uses Bluetooth to discover nearby listeners and share music.</string>
+	<string>MusicMedia uses Bluetooth to connect with nearby devices.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MusicMedia uses your local network to discover and share music with nearby users.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>MusicMedia uses your location to find nearby music lovers and share music with people around you.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>MusicMedia needs microphone access for voice messages and audio features.</string>
+	<string>MusicMedia uses the local network to find nearby devices.</string>
 	<key>NSMediaLibraryUsageDescription</key>
-	<string>MusicMedia needs access to your media library to detect and share your currently playing songs.</string>
+	<string>MusicMedia uses the media library to access music in the app.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>MusicMedia needs access to your photos to let you choose a profile picture.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>We need access to your photo library to save shared images.</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>audio</string>
-		<string>fetch</string>
-		<string>remote-notification</string>
-	</array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>com.brockton.MusicMedia.fetch</string>
-	</array>
+	<string>MusicMedia uses photos you choose in the app.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>Launch Screen</string>
 	<key>UISupportedInterfaceOrientations</key>
@@ -62,13 +46,6 @@
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
-	<key>NSSiriUsageDescription</key>
-	<string>Use Siri to control music playback and find songs in your library.</string>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>PlayMusicIntent</string>
-		<string>SearchMusicIntent</string>
 	</array>
 	<key>NSBonjourServices</key>
 	<array>

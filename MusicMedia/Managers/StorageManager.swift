@@ -12,9 +12,9 @@ class StorageManager {
         let storageRef = storage.reference()
         
         // Create profile_images directory if it doesn't exist
-        let profileImagesRef = storageRef.child("profile_images")
-        let profileImageRef = profileImagesRef.child(userId)
-        print("📤 Storage path: profile_images/\(userId)")
+        let imageId = "\(userId)_\(Int(Date().timeIntervalSince1970))"
+        let profileImageRef = storageRef.child("profile_images").child(imageId)
+        print("📤 Storage path: profile_images/\(imageId)")
         
         let metadata = StorageMetadata()
         metadata.contentType = "image/jpeg"

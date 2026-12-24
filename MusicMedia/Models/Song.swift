@@ -1,5 +1,6 @@
 import Foundation
 import MusicKit
+import FirebaseFirestore
 
 struct Song: Codable, Identifiable, Hashable {
     let id: String
@@ -8,6 +9,7 @@ struct Song: Codable, Identifiable, Hashable {
     let albumTitle: String
     let artworkURL: URL?
     let playbackDate: Date
+    let duration: TimeInterval
     
     // Add coding keys to handle the artwork URL
     enum CodingKeys: String, CodingKey {
@@ -17,6 +19,7 @@ struct Song: Codable, Identifiable, Hashable {
         case albumTitle
         case artworkURL
         case playbackDate
+        case duration
     }
     
     // Custom encoding to handle the local file URL
@@ -27,6 +30,7 @@ struct Song: Codable, Identifiable, Hashable {
         try container.encode(artist, forKey: .artist)
         try container.encode(albumTitle, forKey: .albumTitle)
         try container.encode(playbackDate, forKey: .playbackDate)
+        try container.encode(duration, forKey: .duration)
         
         // For artworkURL, we need to send the actual image data
         if let artworkURL = artworkURL,
@@ -46,7 +50,8 @@ struct Song: Codable, Identifiable, Hashable {
         title = try container.decode(String.self, forKey: .title)
         artist = try container.decode(String.self, forKey: .artist)
         albumTitle = try container.decode(String.self, forKey: .albumTitle)
-        playbackDate = try container.decode(Date.self, forKey: .playbackDate)
+        playbackDate = try container.decodeIfPresent(Date.self, forKey: .playbackDate) ?? Date()
+        duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0
         
         // Handle the artwork URL
         if let base64String = try container.decodeIfPresent(String.self, forKey: .artworkURL),
@@ -67,13 +72,14 @@ struct Song: Codable, Identifiable, Hashable {
         }
     }
     
-    init(id: String, title: String, artist: String, albumTitle: String, artworkURL: URL?, playbackDate: Date) {
+    init(id: String, title: String, artist: String, albumTitle: String, artworkURL: URL?, playbackDate: Date, duration: TimeInterval = 0) {
         self.id = id
         self.title = title
         self.artist = artist
         self.albumTitle = albumTitle
         self.artworkURL = artworkURL
         self.playbackDate = playbackDate
+        self.duration = duration
     }
     
     init(from musicItem: MusicItem) {
@@ -87,12 +93,14 @@ struct Song: Codable, Identifiable, Hashable {
             } else {
                 self.artworkURL = nil
             }
+            self.duration = song.duration ?? 0
         } else {
             self.id = UUID().uuidString
             self.title = ""
             self.artist = ""
             self.albumTitle = ""
             self.artworkURL = nil
+            self.duration = 0
         }
         self.playbackDate = Date()
     }
@@ -103,5 +111,17 @@ struct Song: Codable, Identifiable, Hashable {
     
     static func == (lhs: Song, rhs: Song) -> Bool {
         lhs.id == rhs.id
+    }
+    
+    /// Lightweight payload for Firestore. Artwork stays on-device so the user
+    /// document does not grow to include a base64 image.
+    var firestorePayload: [String: Any] {
+        [
+            "id": id,
+            "title": title,
+            "artist": artist,
+            "albumTitle": albumTitle,
+            "playbackDate": Timestamp(date: playbackDate)
+        ]
     }
 } 

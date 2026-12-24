@@ -1,17 +1,18 @@
 import SwiftUI
 
 struct SocialMediaLinksView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var socialLinks: [SocialMediaLink] = []
-    @State private var editingLink: SocialMediaLink?
+    @Binding var socialMediaLinks: [String: String]
+    @State private var editingPlatform: String?
+    @State private var editingUsername = ""
     @State private var showingEditSheet = false
     
     var body: some View {
         List {
             ForEach(SocialMediaLink.platforms, id: \.self) { platform in
-                if let existingLink = socialLinks.first(where: { $0.platform == platform }) {
+                if let username = socialMediaLinks[platform], !username.isEmpty {
                     Button {
-                        editingLink = existingLink
+                        editingPlatform = platform
+                        editingUsername = username
                         showingEditSheet = true
                     } label: {
                         HStack {
@@ -19,7 +20,7 @@ struct SocialMediaLinksView: View {
                                 .foregroundColor(.accentColor)
                             Text(platform)
                             Spacer()
-                            Text(existingLink.username)
+                            Text(username)
                                 .foregroundColor(.secondary)
                             Image(systemName: "chevron.right")
                                 .foregroundColor(.secondary)
@@ -29,7 +30,8 @@ struct SocialMediaLinksView: View {
                     .foregroundColor(.primary)
                 } else {
                     Button {
-                        editingLink = SocialMediaLink(platform: platform, username: "")
+                        editingPlatform = platform
+                        editingUsername = ""
                         showingEditSheet = true
                     } label: {
                         HStack {
@@ -47,24 +49,18 @@ struct SocialMediaLinksView: View {
         }
         .navigationTitle("Social Media Links")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button("Done") {
-                    dismiss()
-                }
-            }
-        }
         .sheet(isPresented: $showingEditSheet) {
-            if let link = editingLink {
-                NavigationView {
+            if let platform = editingPlatform {
+                NavigationStack {
                     AddSocialMediaView(
-                        platform: link.platform,
-                        username: link.username,
+                        platform: platform,
+                        username: editingUsername,
                         onSave: { newUsername in
-                            if let index = socialLinks.firstIndex(where: { $0.platform == link.platform }) {
-                                socialLinks[index].username = newUsername
+                            let trimmed = newUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty {
+                                socialMediaLinks.removeValue(forKey: platform)
                             } else {
-                                socialLinks.append(SocialMediaLink(platform: link.platform, username: newUsername))
+                                socialMediaLinks[platform] = trimmed
                             }
                             showingEditSheet = false
                         }
@@ -77,8 +73,8 @@ struct SocialMediaLinksView: View {
 
 struct SocialMediaLinksView_Previews: PreviewProvider {
     static var previews: some View {
-        NavigationView {
-            SocialMediaLinksView()
+        NavigationStack {
+            SocialMediaLinksView(socialMediaLinks: .constant([:]))
         }
     }
-} 
+}

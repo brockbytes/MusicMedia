@@ -4,51 +4,51 @@ struct FriendsView: View {
     @EnvironmentObject var authManager: AuthManager
     @State private var showingAddFriend = false
     @State private var friends: [User] = []
-    @State private var incomingRequests: [FriendRequest] = []
     @State private var isLoading = true
-    @State private var processingRequestIds: Set<String> = []
+    @State private var processingFriendIds: Set<String> = []
+    @State private var friendPendingRemoval: User?
     @State private var errorMessage: String?
     @State private var showError = false
     
     var body: some View {
-        NavigationView {
-            Group {
+        NavigationStack {
+            List {
                 if isLoading {
                     ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if friends.isEmpty && incomingRequests.isEmpty {
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                } else if friends.isEmpty {
                     ContentUnavailableView(
                         "No Friends Yet",
                         systemImage: "person.2",
                         description: Text("Add friends to see what they're listening to.")
                     )
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 } else {
-                    List {
-                        if !incomingRequests.isEmpty {
-                            Section("Friend Requests") {
-                                ForEach(incomingRequests) { request in
-                                    incomingRequestRow(request)
-                                }
-                            }
+                    ForEach(friends) { friend in
+                        NavigationLink {
+                            UserProfileView(
+                                user: friend,
+                                currentlyPlaying: friend.sharesListening ? friend.currentlyPlaying : nil
+                            )
+                        } label: {
+                            friendRow(for: friend)
                         }
-                        
-                        if !friends.isEmpty {
-                            Section("Friends") {
-                                ForEach(friends) { friend in
-                                    NavigationLink {
-                                        UserProfileView(user: friend)
-                                    } label: {
-                                        friendRow(for: friend)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                friendPendingRemoval = friend
+                            } label: {
+                                Label("Remove", systemImage: "person.badge.minus")
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle("Friends")
+            .listStyle(.plain)
+            .scrollUpLargeTitle("Friends")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(action: { showingAddFriend = true }) {
@@ -62,10 +62,38 @@ struct FriendsView: View {
             .task {
                 await loadData()
             }
+            .onAppear {
+                Task { await loadData() }
+            }
             .alert("Error", isPresented: $showError) {
                 Button("OK", role: .cancel) { }
             } message: {
                 Text(errorMessage ?? "Something went wrong.")
+            }
+            .confirmationDialog(
+                "Remove Friend?",
+                isPresented: Binding(
+                    get: { friendPendingRemoval != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            friendPendingRemoval = nil
+                        }
+                    }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Remove Friend", role: .destructive) {
+                    if let friendPendingRemoval {
+                        removeFriend(friendPendingRemoval)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    friendPendingRemoval = nil
+                }
+            } message: {
+                if let friendPendingRemoval {
+                    Text("Remove \(friendPendingRemoval.username) from your friends? You can send a new friend request afterward.")
+                }
             }
         }
         .sheet(isPresented: $showingAddFriend, onDismiss: {
@@ -73,50 +101,6 @@ struct FriendsView: View {
         }) {
             AddFriendView()
         }
-    }
-    
-    @ViewBuilder
-    private func incomingRequestRow(_ request: FriendRequest) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                UserProfileView(user: request.fromUser)
-            } label: {
-                HStack(spacing: 12) {
-                    ProfileAvatarView(profileImageUrl: request.fromUser.profileImageUrl, size: 44)
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(request.fromUser.displayName)
-                            .font(.body)
-                            .foregroundColor(.primary)
-                        Text(request.fromUser.username)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            
-            Spacer(minLength: 8)
-            
-            if processingRequestIds.contains(request.id) {
-                ProgressView()
-            } else {
-                HStack(spacing: 8) {
-                    Button("Accept") {
-                        respondToRequest(request, accept: true)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    
-                    Button("Decline") {
-                        respondToRequest(request, accept: false)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-        }
-        .padding(.vertical, 4)
     }
     
     @ViewBuilder
@@ -130,45 +114,59 @@ struct FriendsView: View {
                 Text(friend.username)
                     .font(.caption)
                     .foregroundColor(.secondary)
+                if friend.sharesListening, let song = friend.currentlyPlaying {
+                    HStack(spacing: 4) {
+                        Text("\(song.title) · \(song.artist)")
+                            .lineLimit(1)
+                        Text("·")
+                        ElapsedPlaybackTimeView(
+                            startTime: song.playbackDate,
+                            duration: song.duration,
+                            font: .caption,
+                            color: .accentColor
+                        )
+                    }
+                    .font(.caption)
+                    .foregroundColor(.accentColor)
+                }
+            }
+            
+            Spacer(minLength: 0)
+            
+            if let friendId = friend.id, processingFriendIds.contains(friendId) {
+                ProgressView()
             }
         }
         .padding(.vertical, 4)
     }
     
     private func loadData() async {
-        isLoading = true
+        isLoading = friends.isEmpty
         do {
-            async let friendsTask = authManager.fetchFriends()
-            async let requestsTask = authManager.fetchIncomingFriendRequests()
-            friends = try await friendsTask
-            incomingRequests = try await requestsTask
+            friends = try await authManager.fetchFriends()
         } catch {
             friends = []
-            incomingRequests = []
             errorMessage = error.localizedDescription
             showError = true
         }
         isLoading = false
     }
     
-    private func respondToRequest(_ request: FriendRequest, accept: Bool) {
-        guard let fromUserId = request.fromUser.id else { return }
+    private func removeFriend(_ friend: User) {
+        guard let friendId = friend.id else { return }
         
-        processingRequestIds.insert(request.id)
+        processingFriendIds.insert(friendId)
+        friendPendingRemoval = nil
+        
         Task {
             do {
-                if accept {
-                    try await authManager.acceptFriendRequest(from: fromUserId)
-                } else {
-                    try await authManager.rejectFriendRequest(from: fromUserId)
-                }
-                incomingRequests.removeAll { $0.id == request.id }
-                friends = try await authManager.fetchFriends()
+                try await authManager.removeFriend(friendId)
+                friends.removeAll { $0.id == friendId }
             } catch {
                 errorMessage = error.localizedDescription
                 showError = true
             }
-            processingRequestIds.remove(request.id)
+            processingFriendIds.remove(friendId)
         }
     }
 }

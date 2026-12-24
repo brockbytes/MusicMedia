@@ -2,28 +2,23 @@ import SwiftUI
 
 struct NearbyView: View {
     @EnvironmentObject var musicManager: MusicManager
-    @EnvironmentObject var locationManager: LocationManager
-    @EnvironmentObject var permissionsManager: PermissionsManager
-    @StateObject private var viewModel = ViewModel()
+    @EnvironmentObject var authManager: AuthManager
     @State private var selectedProfile: ProfilePresentation?
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
                 let nearbyUsers = musicManager.nearbyManager.nearbyUsers
                 let isEmpty = nearbyUsers.isEmpty
                 
-                // Debug print
-                let _ = print("🔄 NearbyView updating - Users count: \(nearbyUsers.count)")
-                
                 if !isEmpty {
                     ForEach(Array(nearbyUsers), id: \.key) { _, update in
-                        let _ = print("📱 Displaying user: \(update.username) with song: \(update.song.title)")
                         UserSongListItem(
                             song: update.song,
                             username: update.username,
                             profileImageUrl: update.profileImageUrl,
                             timestamp: update.song.playbackDate,
+                            showsElapsedPlaybackTime: true,
                             onViewProfile: {
                                 selectedProfile = ProfilePresentation(
                                     username: update.username,
@@ -35,17 +30,38 @@ struct NearbyView: View {
                         .listRowSeparator(.hidden)
                     }
                 } else {
+                    if let user = authManager.currentUser,
+                       let song = musicManager.currentSong {
+                        Section("You're Listening") {
+                            UserSongListItem(
+                                song: song,
+                                username: user.username,
+                                profileImageUrl: user.profileImageUrl,
+                                timestamp: song.playbackDate,
+                                showsProfileActions: false,
+                                showsElapsedPlaybackTime: true,
+                                usesLocalPlaybackClock: true
+                            )
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                        }
+                    }
+                    
                     ContentUnavailableView(
                         "No One Nearby",
                         systemImage: "wave.3.right",
-                        description: Text("When people around you are listening to music, you'll see them here.")
+                        description: Text(
+                            musicManager.currentSong == nil
+                            ? "Play something in Apple Music. When people around you are listening, you'll see them here."
+                            : "When people around you are listening, you'll see them here."
+                        )
                     )
                 }
             }
             .listStyle(.plain)
-            .navigationTitle("Nearby")
+            .scrollUpLargeTitle("Nearby")
             .sheet(item: $selectedProfile) { profile in
-                NavigationView {
+                NavigationStack {
                     UserProfileView(
                         username: profile.username,
                         currentlyPlaying: profile.currentlyPlaying
@@ -60,31 +76,8 @@ struct NearbyView: View {
                 }
             }
             .onAppear {
-                permissionsManager.requestLocationPermissionIfNeeded()
-                locationManager.startUpdatingLocation()
+                musicManager.nearbyManager.startIfNeeded()
             }
-            .onDisappear {
-                locationManager.stopUpdatingLocation()
-            }
-        }
-    }
-    
-    class ViewModel: ObservableObject {
-        private var timer: Timer?
-        
-        func startUpdateTimer(nearbyManager: NearbyConnectionManager) {
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    print("🔍 Checking nearby users - count: \(nearbyManager.nearbyUsers.count)")
-                    print("🎵 Current songs: \(nearbyManager.nearbyUsers.map { "\($0.key): \($0.value.song.title)" }.joined(separator: ", "))")
-                    self?.objectWillChange.send()
-                }
-            }
-        }
-        
-        deinit {
-            timer?.invalidate()
         }
     }
 }

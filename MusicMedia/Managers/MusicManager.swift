@@ -6,13 +6,19 @@ import Combine
 @MainActor
 class MusicManager: ObservableObject {
     @Published private(set) var currentSong: Song?
+    @Published private(set) var socialCurrentlyPlaying: Song?
     @Published private(set) var authorizationStatus: MusicAuthorization.Status = .notDetermined
     @Published private(set) var isPlaying: Bool = false
+    @Published private(set) var playbackTime: TimeInterval = 0
     
     private var timer: Timer?
     private let musicPlayer = SystemMusicPlayer.shared
+    private let systemMusicPlayer = MPMusicPlayerController.systemMusicPlayer
     private var isSettingUp = false
+    private var lastPersistedSongId: String?
     let nearbyManager: NearbyConnectionManager
+    var persistCurrentlyPlaying: ((Song?) async -> Void)?
+    private var cancellables = Set<AnyCancellable>()
     
     #if targetEnvironment(simulator)
     private let isSimulator = true
@@ -22,6 +28,11 @@ class MusicManager: ObservableObject {
     
     init() {
         self.nearbyManager = NearbyConnectionManager()
+        nearbyManager.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
         if isSimulator {
             print("Running in simulator - music playback disabled but nearby connections enabled")
             authorizationStatus = .authorized // Mock authorization for UI testing
@@ -71,58 +82,48 @@ class MusicManager: ObservableObject {
             let state = musicPlayer.state
             print("Player state: \(state.playbackStatus), Queue status: \(musicPlayer.queue.currentEntry != nil ? "has entry" : "no entry")")
             
-            if state.playbackStatus == .playing {
-                if let nowPlaying = musicPlayer.queue.currentEntry {
-                    print("Current queue entry: \(nowPlaying.title)")
-                    
-                    // Get artwork using MPMusicPlayerController
-                    var artworkURL: URL? = nil
-                    if let systemPlayer = MPMusicPlayerController.systemMusicPlayer.nowPlayingItem {
-                        if let artwork = systemPlayer.artwork {
-                            // Convert UIImage to Data and create a temporary file URL
-                            if let imageData = artwork.image(at: CGSize(width: 800, height: 800))?.jpegData(compressionQuality: 1.0) {
-                                let tempDir = FileManager.default.temporaryDirectory
-                                let fileName = "\(nowPlaying.id).jpg"
-                                let fileURL = tempDir.appendingPathComponent(fileName)
-                                try? imageData.write(to: fileURL)
-                                artworkURL = fileURL
-                                print("Created local artwork URL: \(fileURL)")
-                            }
-                        }
-                    }
-                    
-                    // Create song with artwork
-                    let song = Song(
-                        id: nowPlaying.id.description,
-                        title: nowPlaying.title,
-                        artist: extractArtistName(from: nowPlaying.description),
-                        albumTitle: MPMusicPlayerController.systemMusicPlayer.nowPlayingItem?.albumTitle ?? "",
-                        artworkURL: artworkURL,
-                        playbackDate: Date()
-                    )
-                    
-                    // Debug: Print created song details
-                    print("Created Song Debug:")
-                    print("- Title: \(song.title)")
-                    print("- Artist: \(song.artist)")
-                    print("- Album: \(song.albumTitle)")
-                    print("- Artwork URL: \(artworkURL?.absoluteString ?? "none")")
-                    print("- ID: \(song.id)")
-                    
-                    if currentSong?.id != song.id || currentSong?.title != song.title {
-                        print("Updating current song to: \(song.title) by \(song.artist)")
-                    }
+            let isActive = state.playbackStatus == .playing || state.playbackStatus == .paused
+            if isActive, let nowPlaying = musicPlayer.queue.currentEntry {
+                print("Current queue entry: \(nowPlaying.title)")
+                
+                var artworkURL: URL? = currentSong?.artworkURL
+                let nowPlayingItem = MPMusicPlayerController.systemMusicPlayer.nowPlayingItem
+                if currentSong?.id != nowPlaying.id.description,
+                   let artwork = nowPlayingItem?.artwork,
+                   let imageData = artwork.image(at: CGSize(width: 240, height: 240))?.jpegData(compressionQuality: 0.7) {
+                    let tempDir = FileManager.default.temporaryDirectory
+                    let fileName = "\(nowPlaying.id).jpg"
+                    let fileURL = tempDir.appendingPathComponent(fileName)
+                    try? imageData.write(to: fileURL)
+                    artworkURL = fileURL
+                }
+                
+                var artist = extractArtistName(from: nowPlaying.description)
+                if artist.isEmpty {
+                    artist = nowPlayingItem?.artist ?? currentSong?.artist ?? ""
+                }
+                
+                let song = Song(
+                    id: nowPlaying.id.description,
+                    title: nowPlaying.title,
+                    artist: artist,
+                    albumTitle: nowPlayingItem?.albumTitle ?? currentSong?.albumTitle ?? "",
+                    artworkURL: artworkURL,
+                    playbackDate: currentSong?.id == nowPlaying.id.description ? (currentSong?.playbackDate ?? Date()) : Date(),
+                    duration: nowPlayingItem?.playbackDuration ?? currentSong?.duration ?? 0
+                )
+                
+                let songChanged = currentSong?.id != song.id || currentSong?.title != song.title
+                if songChanged {
+                    print("Updating current song to: \(song.title) by \(song.artist)")
                     currentSong = song
-                    nearbyManager.updateCurrentSong(song)
-                } else {
-                    print("No current entry in queue")
-                    clearCurrentSong()
+                } else if currentSong == nil {
+                    currentSong = song
                 }
-            } else {
-                print("Player is not in playing state: \(state.playbackStatus)")
-                if state.playbackStatus == .stopped || state.playbackStatus == .paused {
-                    clearCurrentSong()
-                }
+                playbackTime = currentPlaybackTime()
+            } else if state.playbackStatus == .stopped || musicPlayer.queue.currentEntry == nil {
+                print("Player is stopped or has no current entry")
+                clearCurrentSong()
             }
         } catch {
             print("Error checking current song: \(error)")
@@ -131,9 +132,33 @@ class MusicManager: ObservableObject {
     }
     
     private func clearCurrentSong() {
+        playbackTime = 0
         guard currentSong != nil else { return }
         currentSong = nil
+        socialCurrentlyPlaying = nil
         nearbyManager.updateCurrentSong(nil)
+        Task {
+            await persistSongIfNeeded(nil)
+        }
+    }
+    
+    func publishCommittedListen(_ song: Song) async {
+        socialCurrentlyPlaying = song
+        nearbyManager.updateCurrentSong(song)
+        await persistSongIfNeeded(song)
+    }
+    
+    private func currentPlaybackTime() -> TimeInterval {
+        let time = systemMusicPlayer.currentPlaybackTime
+        guard time.isFinite, time >= 0 else { return 0 }
+        return time
+    }
+    
+    private func persistSongIfNeeded(_ song: Song?) async {
+        let songId = song?.id
+        guard songId != lastPersistedSongId else { return }
+        lastPersistedSongId = songId
+        await persistCurrentlyPlaying?(song)
     }
     
     private func extractArtistName(from description: String) -> String {
@@ -171,6 +196,7 @@ class MusicManager: ObservableObject {
     
     private func updatePlaybackState() async {
         isPlaying = musicPlayer.state.playbackStatus == .playing
+        playbackTime = currentPlaybackTime()
         await checkCurrentSong()
     }
     
@@ -178,6 +204,7 @@ class MusicManager: ObservableObject {
         musicPlayer.stop()
         currentSong = nil
         isPlaying = false
+        playbackTime = 0
         timer?.invalidate()
         timer = nil
     }

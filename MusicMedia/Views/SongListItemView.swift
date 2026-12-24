@@ -1,11 +1,17 @@
 import SwiftUI
 
 struct UserSongListItem: View {
+    @EnvironmentObject var musicManager: MusicManager
+    
     let song: Song
     let username: String
     let profileImageUrl: String?
     let timestamp: Date
     var showsProfileActions: Bool = true
+    var showsElapsedPlaybackTime: Bool = false
+    var usesLocalPlaybackClock: Bool = false
+    var tracksListenCommit: Bool = false
+    var showsListenCommit: Bool = false
     var onViewProfile: (() -> Void)? = nil
     
     var body: some View {
@@ -30,10 +36,16 @@ struct UserSongListItem: View {
             }
             
             VStack(alignment: .leading, spacing: 3) {
-                Text(song.title)
-                    .font(.body)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(song.title)
+                        .font(.body)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    
+                    if tracksListenCommit {
+                        ListenCommitIndicator(isCommitted: showsListenCommit)
+                    }
+                }
                 
                 Text(song.artist)
                     .font(.subheadline)
@@ -53,9 +65,19 @@ struct UserSongListItem: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                     
-                    Text(timestamp, style: .relative)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    if showsElapsedPlaybackTime {
+                        ElapsedPlaybackTimeView(
+                            startTime: timestamp,
+                            duration: song.duration,
+                            usesLocalPlayerClock: usesLocalPlaybackClock
+                        )
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            Text(Self.formatTimeAgo(timestamp, relativeTo: context.date))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -82,6 +104,13 @@ struct UserSongListItem: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
+    }
+    
+    static func formatTimeAgo(_ date: Date, relativeTo now: Date = Date()) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        formatter.dateTimeStyle = .named
+        return formatter.localizedString(for: date, relativeTo: now)
     }
     
     @ViewBuilder

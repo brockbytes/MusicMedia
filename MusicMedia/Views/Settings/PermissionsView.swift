@@ -1,18 +1,28 @@
 import SwiftUI
-import Photos
-import UIKit
 
 struct PermissionsView: View {
     @EnvironmentObject var permissionsManager: PermissionsManager
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     
     var body: some View {
         List {
-            ForEach(PermissionType.allCases, id: \.self) { permission in
-                PermissionRow(type: permission)
+            Section {
+                ForEach(PermissionType.allCases) { permission in
+                    PermissionRow(type: permission)
+                }
+            } footer: {
+                Text("Tap a permission to allow it. After that, tapping it opens MusicMedia in iPhone Settings so you can turn it on or off.")
             }
         }
         .navigationTitle("Permissions")
+        .task {
+            permissionsManager.updateAllPermissionStatuses()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                permissionsManager.updateAllPermissionStatuses()
+            }
+        }
     }
 }
 
@@ -21,39 +31,40 @@ struct PermissionRow: View {
     let type: PermissionType
     
     var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(type.rawValue)
-                    .font(.headline)
-                Text(statusDescription)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        Button(action: handleTap) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(type.rawValue)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Text(type.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                
+                Spacer(minLength: 8)
+                
+                Text(statusLabel)
+                    .font(.subheadline)
+                    .foregroundStyle(statusColor)
+                
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            
-            Spacer()
-            
-            Button(action: {
-                handlePermissionAction()
-            }) {
-                Text(buttonTitle)
-                    .foregroundColor(.accentColor)
-            }
+            .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
+        .buttonStyle(.plain)
     }
     
-    private func handlePermissionAction() {
+    private func handleTap() {
         switch status {
-        case .notDetermined:
+        case .notDetermined where type != .localNetwork:
             Task {
                 await permissionsManager.requestPermission(type)
             }
-        case .denied, .restricted:
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
         default:
-            break
+            permissionsManager.openSettings(for: type)
         }
     }
     
@@ -61,38 +72,44 @@ struct PermissionRow: View {
         permissionsManager.permissionStatuses[type] ?? .notDetermined
     }
     
-    private var statusDescription: String {
+    private var statusLabel: String {
+        if type == .localNetwork {
+            return "Manage"
+        }
+        
         switch status {
         case .notDetermined:
-            return "Permission not requested"
+            return "Allow"
         case .granted:
-            return "Access granted"
-        case .denied:
-            return "Access denied. Tap to open Settings"
-        case .restricted:
-            return "Access restricted. Tap to open Settings"
+            return "On"
         case .limited:
-            return "limited"
+            return "Limited"
+        case .denied:
+            return "Off"
+        case .restricted:
+            return "Restricted"
         }
     }
     
-    private var buttonTitle: String {
+    private var statusColor: Color {
+        if type == .localNetwork {
+            return .secondary
+        }
+        
         switch status {
-        case .notDetermined:
-            return "Request Access"
-        case .granted:
-            return "Enabled"
+        case .granted, .limited:
+            return .green
         case .denied, .restricted:
-            return "Open Settings"
-        case .limited:
-            return "limited"
+            return .red
+        case .notDetermined:
+            return .accentColor
         }
     }
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         PermissionsView()
             .environmentObject(PermissionsManager())
     }
-} 
+}

@@ -1,10 +1,12 @@
 import SwiftUI
+import AuthenticationServices
+import GoogleSignInSwift
 
 struct AuthView: View {
     @State private var isShowingLogin = true
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
                     // Logo and App Name
@@ -18,6 +20,8 @@ struct AuthView: View {
                             .fontWeight(.bold)
                     }
                     .padding(.top, 40)
+                    
+                    SocialSignInButtons()
                     
                     // Auth Form
                     if isShowingLogin {
@@ -51,12 +55,13 @@ struct LoginView: View {
     var body: some View {
         VStack(spacing: 20) {
             TextField("Email", text: $email)
-                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .textFieldStyle(.roundedBorder)
                 .textContentType(.emailAddress)
-                .autocapitalization(.none)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.emailAddress)
             
             SecureField("Password", text: $password)
-                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .textFieldStyle(.roundedBorder)
                 .textContentType(.password)
             
             if let error = errorMessage {
@@ -164,7 +169,7 @@ struct SignUpView: View {
     }
     
     private var isValidInput: Bool {
-        !email.isEmpty && !password.isEmpty && !username.isEmpty &&
+        !email.isEmpty && !password.isEmpty && AuthManager.isValidUsername(username) &&
         !displayName.isEmpty && password == confirmPassword &&
         isValidEmail && isValidPassword
     }
@@ -173,23 +178,30 @@ struct SignUpView: View {
         VStack(alignment: .leading, spacing: 16) {
             Group {
                 TextField("Username", text: $username)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-                    .autocapitalization(.none)
-                    .onChange(of: username) { _ in
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: username) { _, _ in
                         if errorMessage?.contains("username is already taken") ?? false {
                             errorMessage = nil
                         }
                     }
                 
+                if !username.isEmpty && !AuthManager.isValidUsername(username) {
+                    Text(AuthManager.usernameRequirementMessage)
+                        .foregroundColor(.red)
+                        .font(.caption)
+                }
+                
                 TextField("Display Name", text: $displayName)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .textFieldStyle(.roundedBorder)
                 
                 TextField("Email", text: $email)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .textFieldStyle(.roundedBorder)
                     .textContentType(.emailAddress)
-                    .autocapitalization(.none)
+                    .textInputAutocapitalization(.never)
                     .keyboardType(.emailAddress)
-                    .onChange(of: email) { _ in
+                    .onChange(of: email) { _, _ in
                         if errorMessage?.contains("email is already registered") ?? false {
                             errorMessage = nil
                         }
@@ -202,7 +214,7 @@ struct SignUpView: View {
                 }
                 
                 SecureField("Password", text: $password)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .textFieldStyle(.roundedBorder)
                     .textContentType(.newPassword)
                 
                 if !password.isEmpty {
@@ -212,7 +224,7 @@ struct SignUpView: View {
                 }
                 
                 SecureField("Confirm Password", text: $confirmPassword)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .textFieldStyle(.roundedBorder)
                     .textContentType(.newPassword)
                 
                 if !confirmPassword.isEmpty && password != confirmPassword {
@@ -271,90 +283,54 @@ struct PasswordResetView: View {
     @EnvironmentObject var authManager: AuthManager
     @Binding var isPresented: Bool
     @State var email: String
-    @State private var newPassword = ""
-    @State private var confirmPassword = ""
     @State private var isLoading = false
     @State private var message: String?
     @State private var isError = false
-    @State private var showPasswordFields = false
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             VStack(spacing: 20) {
                 Text("Reset Password")
                     .font(.title2)
                     .fontWeight(.bold)
                 
-                if !showPasswordFields {
-                    Text("Enter your email address and we'll send you a link to reset your password.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal)
-                    
-                    TextField("Email", text: $email)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                        .textContentType(.emailAddress)
-                        .autocapitalization(.none)
-                    
-                    if let message = message {
-                        Text(message)
-                            .foregroundColor(isError ? .red : .green)
-                            .font(.caption)
-                    }
-                    
-                    Button(action: sendResetEmail) {
-                        if isLoading {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle())
-                        } else {
-                            Text("Send Reset Link")
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isLoading || email.isEmpty)
-                } else {
-                    Text("Enter your new password")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal)
-                    
-                    SecureField("New Password", text: $newPassword)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                        .textContentType(.newPassword)
-                    
-                    SecureField("Confirm Password", text: $confirmPassword)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                        .textContentType(.newPassword)
-                    
-                    if let message = message {
-                        Text(message)
-                            .foregroundColor(isError ? .red : .green)
-                            .font(.caption)
-                    }
-                    
-                    Button(action: resetPassword) {
-                        if isLoading {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle())
-                        } else {
-                            Text("Reset Password")
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isLoading || !isValidPasswords)
+                Text("Enter your email address and we'll send you a link to reset your password.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                
+                TextField("Email", text: $email)
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.emailAddress)
+                
+                if let message {
+                    Text(message)
+                        .foregroundStyle(isError ? .red : .green)
+                        .font(.caption)
                 }
+                
+                Button(action: sendResetEmail) {
+                    if isLoading {
+                        ProgressView()
+                    } else {
+                        Text("Send Reset Link")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isLoading || email.isEmpty)
             }
             .padding()
-            .navigationBarItems(trailing: Button("Cancel") {
-                isPresented = false
-            })
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isPresented = false
+                    }
+                }
+            }
         }
-    }
-    
-    private var isValidPasswords: Bool {
-        !newPassword.isEmpty && newPassword == confirmPassword && newPassword.count >= 6
     }
     
     private func sendResetEmail() {
@@ -376,25 +352,82 @@ struct PasswordResetView: View {
             isLoading = false
         }
     }
+}
+
+struct SocialSignInButtons: View {
+    @EnvironmentObject var authManager: AuthManager
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var errorMessage: String?
+    @State private var isLoading = false
     
-    private func resetPassword() {
-        guard isValidPasswords else {
-            message = "Passwords must match and be at least 6 characters long"
-            isError = true
-            return
-        }
-        
-        isLoading = true
-        message = nil
-        
-        // Note: This is just a placeholder since Firebase handles password reset via email link
-        // The actual password reset happens through the email link Firebase sends
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            message = "Please use the reset link sent to your email to complete the password reset."
-            isError = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                isPresented = false
+    var body: some View {
+        VStack(spacing: 12) {
+            SignInWithAppleButton(.signIn) { request in
+                request.requestedScopes = [.fullName, .email]
+                request.nonce = authManager.prepareAppleSignIn()
+            } onCompletion: { result in
+                handleAppleResult(result)
             }
+            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+            .frame(height: 48)
+            .disabled(isLoading)
+            
+            GoogleSignInButton(scheme: .light, style: .wide, state: isLoading ? .disabled : .normal) {
+                signInWithGoogle()
+            }
+            .frame(height: 48)
+            
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+            
+            HStack {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.3))
+                    .frame(height: 1)
+                Text("or")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.3))
+                    .frame(height: 1)
+            }
+        }
+    }
+    
+    private func handleAppleResult(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .success(let authorization):
+            isLoading = true
+            errorMessage = nil
+            Task {
+                do {
+                    try await authManager.signInWithApple(authorization: authorization)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+                isLoading = false
+            }
+        case .failure(let error):
+            if (error as NSError).code != ASAuthorizationError.canceled.rawValue {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+    
+    private func signInWithGoogle() {
+        isLoading = true
+        errorMessage = nil
+        Task {
+            do {
+                try await authManager.signInWithGoogle()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isLoading = false
         }
     }
 } 

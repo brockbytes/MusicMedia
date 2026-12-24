@@ -4,6 +4,8 @@ import MusicKit
 
 struct NowPlayingView: View {
     @EnvironmentObject var musicManager: MusicManager
+    @EnvironmentObject var listeningHistoryManager: ListeningHistoryManager
+    @State private var isUpdatingPin = false
     
     var body: some View {
         VStack(spacing: 20) {
@@ -37,6 +39,14 @@ struct NowPlayingView: View {
                         Text(track.artist)
                             .font(.title2)
                             .foregroundColor(.secondary)
+                        
+                        ElapsedPlaybackTimeView(
+                            startTime: track.playbackDate,
+                            duration: track.duration,
+                            usesLocalPlayerClock: true,
+                            font: .title3,
+                            color: .secondary
+                        )
                         
                         // Source indicator
                         HStack {
@@ -78,6 +88,24 @@ struct NowPlayingView: View {
                         }
                     }
                     .padding()
+                    
+                    Button {
+                        isUpdatingPin = true
+                        Task {
+                            await listeningHistoryManager.togglePin(for: track)
+                            isUpdatingPin = false
+                        }
+                    } label: {
+                        Label(
+                            listeningHistoryManager.isPinned(track) ? "Pinned" : "Pin Song",
+                            systemImage: listeningHistoryManager.isPinned(track) ? "pin.fill" : "pin"
+                        )
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isUpdatingPin)
+                    .padding(.horizontal)
                 } else {
                     VStack(spacing: 20) {
                         Image(systemName: "music.note")

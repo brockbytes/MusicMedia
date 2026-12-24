@@ -8,21 +8,30 @@
 import SwiftUI
 import FirebaseCore
 import FirebaseStorage
+import GoogleSignIn
 
 @main
 struct MusicMediaApp: App {
     @StateObject private var authManager = AuthManager()
     @StateObject private var permissionsManager = PermissionsManager()
     @StateObject private var musicManager = MusicManager()
-    @StateObject private var locationManager = LocationManager()
     @StateObject private var notificationManager = NotificationManager()
+    @StateObject private var messageManager = MessageManager()
+    @StateObject private var activityManager = ActivityManager()
+    @StateObject private var listeningHistoryManager = ListeningHistoryManager()
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
     
     var body: some Scene {
         WindowGroup {
             Group {
                 if authManager.isAuthenticated {
-                    AuthenticatedRootView()
+                    if authManager.needsProfileSetup {
+                        CompleteProfileView()
+                    } else if authManager.needsEmailVerification {
+                        EmailVerificationView()
+                    } else {
+                        AuthenticatedRootView()
+                    }
                 } else if authManager.isInitialized {
                     AuthView()
                 } else {
@@ -37,8 +46,20 @@ struct MusicMediaApp: App {
             .environmentObject(authManager)
             .environmentObject(permissionsManager)
             .environmentObject(musicManager)
-            .environmentObject(locationManager)
             .environmentObject(notificationManager)
+            .environmentObject(messageManager)
+            .environmentObject(activityManager)
+            .environmentObject(listeningHistoryManager)
+            .onOpenURL { url in
+                GIDSignIn.sharedInstance.handle(url)
+            }
+            .onAppear {
+                messageManager.configure(authManager: authManager)
+                activityManager.configure(
+                    authManager: authManager,
+                    notificationManager: notificationManager
+                )
+            }
         }
     }
 }
@@ -46,6 +67,10 @@ struct MusicMediaApp: App {
 private struct AuthenticatedRootView: View {
     @EnvironmentObject var musicManager: MusicManager
     @EnvironmentObject var authManager: AuthManager
+    @EnvironmentObject var notificationManager: NotificationManager
+    @EnvironmentObject var messageManager: MessageManager
+    @EnvironmentObject var activityManager: ActivityManager
+    @EnvironmentObject var listeningHistoryManager: ListeningHistoryManager
     
     var body: some View {
         Group {
@@ -59,15 +84,86 @@ private struct AuthenticatedRootView: View {
         }
         .onAppear {
             syncNearbyUserProfile()
+            startSocialListeners()
+            musicManager.persistCurrentlyPlaying = { song in
+                await authManager.updateCurrentlyPlaying(song)
+            }
+            musicManager.nearbyManager.updateIdentity(
+                userId: authManager.currentUser?.id,
+                friendIds: authManager.friendIds,
+                privacy: authManager.currentUser?.listeningPrivacy ?? .public_
+            )
+            musicManager.nearbyManager.startIfNeeded()
             Task {
                 await musicManager.setup()
             }
+        }
+        .onDisappear {
+            messageManager.stopListening()
+            activityManager.stopListening()
+            musicManager.nearbyManager.stop()
+            listeningHistoryManager.reset()
+        }
+        .onChange(of: musicManager.currentSong?.id) { _, _ in
+            Task {
+                await notePlaybackAndPublishIfCommitted()
+            }
+        }
+        .onChange(of: musicManager.playbackTime) { _, _ in
+            Task {
+                await notePlaybackAndPublishIfCommitted()
+            }
+        }
+        .onChange(of: musicManager.isPlaying) { _, _ in
+            Task {
+                await notePlaybackAndPublishIfCommitted()
+            }
+        }
+        .onChange(of: authManager.friendIds) { _, friendIds in
+            musicManager.nearbyManager.updateIdentity(
+                userId: authManager.currentUser?.id,
+                friendIds: friendIds,
+                privacy: authManager.currentUser?.listeningPrivacy ?? .public_
+            )
+        }
+        .onChange(of: authManager.currentUser?.id) { _, _ in
+            startSocialListeners()
         }
         .onChange(of: authManager.currentUser?.username) { _, _ in
             syncNearbyUserProfile()
         }
         .onChange(of: authManager.currentUser?.profileImageUrl) { _, _ in
             syncNearbyUserProfile()
+        }
+        .onChange(of: authManager.currentUser?.listeningPrivacy) { _, privacy in
+            musicManager.nearbyManager.updateIdentity(
+                userId: authManager.currentUser?.id,
+                friendIds: authManager.friendIds,
+                privacy: privacy ?? .public_
+            )
+            if privacy != .private_, let song = musicManager.socialCurrentlyPlaying {
+                Task { await authManager.updateCurrentlyPlaying(song) }
+            }
+        }
+    }
+    
+    private func notePlaybackAndPublishIfCommitted() async {
+        guard let committedSong = await listeningHistoryManager.notePlayback(
+            song: musicManager.currentSong,
+            isPlaying: musicManager.isPlaying
+        ) else { return }
+        await musicManager.publishCommittedListen(committedSong)
+    }
+    
+    private func startSocialListeners() {
+        guard let userId = authManager.currentUser?.id else { return }
+        messageManager.startListening(for: userId)
+        Task {
+            await activityManager.prepareFeed(for: userId)
+        }
+        musicManager.nearbyManager.setSharingEnabled(authManager.currentUser?.sharesListening ?? true)
+        Task {
+            await listeningHistoryManager.load()
         }
     }
     
@@ -122,6 +218,16 @@ private struct AuthenticatedRootView: View {
             FriendsView()
                 .tabItem {
                     Label("Friends", systemImage: "person.2")
+                }
+            
+            ActivityView()
+                .tabItem {
+                    Label("Activity", systemImage: "bell")
+                }
+            
+            InboxView()
+                .tabItem {
+                    Label("Inbox", systemImage: "paperplane")
                 }
             
             ProfileView()
