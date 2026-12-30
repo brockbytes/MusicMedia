@@ -54,7 +54,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Profile Privacy")
                 } footer: {
-                    Text("This controls who can see your profile, what you're playing, and your recent plays. Private hides you from Nearby, and non-friends who search for you see your photo, username, social links, counts, and what you're playing. Discoverable also shows your bio and puts you in Nearby. Only friends see the rest.")
+                    Text("This controls who can see your profile, what you're playing, and your recent plays. Private hides you from Nearby except to friends, and non-friends who search for you see your photo, username, social links, counts, and what you're playing. Discoverable also shows your bio and puts you in Nearby for everyone. Only friends see the rest.")
                 }
                 
                 Section {

@@ -15,6 +15,8 @@ struct ConversationLastMessage: Equatable {
     let songArtist: String?
     let playlistName: String?
     let reactionEmoji: String?
+    /// The message a reaction belongs to. Nil for other types.
+    let reactedMessageId: String?
     let timestamp: Date
     
     init?(
@@ -24,6 +26,7 @@ struct ConversationLastMessage: Equatable {
         songArtist: String?,
         playlistName: String?,
         reactionEmoji: String?,
+        reactedMessageId: String?,
         timestamp: Date?
     ) {
         guard let senderId,
@@ -36,6 +39,7 @@ struct ConversationLastMessage: Equatable {
         self.songArtist = songArtist
         self.playlistName = playlistName
         self.reactionEmoji = reactionEmoji
+        self.reactedMessageId = reactedMessageId
         self.timestamp = timestamp
     }
     
@@ -52,8 +56,34 @@ struct ConversationLastMessage: Equatable {
             songArtist: data["songArtist"] as? String,
             playlistName: data["playlistName"] as? String,
             reactionEmoji: data["reactionEmoji"] as? String,
+            reactedMessageId: data["messageId"] as? String,
             timestamp: timestamp
         )
+    }
+}
+
+/// What the current user removed from one chat with "Delete for you". Stored in
+/// their private data, so it applies on all their devices and nobody else's.
+struct HiddenMessages {
+    let messageIds: Set<String>
+    /// Set when the newest message was deleted, so the Inbox row skips it.
+    let previewHiddenThrough: Date?
+    /// The newest message left, shown on the Inbox row instead.
+    let visibleLastMessage: ConversationLastMessage?
+    
+    init(data: [String: Any]) {
+        messageIds = Set(data["messageIds"] as? [String] ?? [])
+        previewHiddenThrough = (data["previewHiddenThrough"] as? Timestamp)?.dateValue()
+        visibleLastMessage = (data["visibleLastMessage"] as? [String: Any]).flatMap(ConversationLastMessage.init(data:))
+    }
+    
+    func previewMessage(for lastMessage: ConversationLastMessage?) -> ConversationLastMessage? {
+        // Allows for rounding when a timestamp is saved a second time.
+        guard let lastMessage, let previewHiddenThrough,
+              lastMessage.timestamp <= previewHiddenThrough.addingTimeInterval(0.001) else {
+            return lastMessage
+        }
+        return visibleLastMessage
     }
 }
 
@@ -64,6 +94,7 @@ struct ConversationPreview: Identifiable {
     let unreadCount: Int
     let isLastMessageFromCurrentUser: Bool
     let isReadByRecipient: Bool
+    let recipientLastReadAt: Date
 }
 
 struct ChatMessage: Identifiable {
@@ -75,6 +106,10 @@ struct ChatMessage: Identifiable {
     let songTitle: String?
     let playlistName: String?
     let reactionEmoji: String?
+    /// Emoji by the user ID of the person who reacted.
+    let reactions: [String: String]
+    /// The message this one replies to.
+    let replyToMessageId: String?
     let timestamp: Date
     
     init?(id: String, data: [String: Any]) {
@@ -93,7 +128,23 @@ struct ChatMessage: Identifiable {
         self.songTitle = data["songTitle"] as? String
         self.playlistName = data["playlistName"] as? String
         self.reactionEmoji = data["reactionEmoji"] as? String
+        self.reactions = data["reactions"] as? [String: String] ?? [:]
+        self.replyToMessageId = data["replyToMessageId"] as? String
         self.timestamp = timestamp
+    }
+    
+    /// This message as the conversation's `lastMessage` field.
+    var lastMessagePayload: [String: Any] {
+        var payload: [String: Any] = [
+            "senderId": senderId,
+            "type": contentType.rawValue,
+            "timestamp": Timestamp(date: timestamp)
+        ]
+        payload["text"] = text
+        payload["songArtist"] = songArtist
+        payload["playlistName"] = playlistName
+        payload["reactionEmoji"] = reactionEmoji
+        return payload
     }
 }
 

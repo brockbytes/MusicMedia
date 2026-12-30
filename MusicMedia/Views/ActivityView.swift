@@ -115,6 +115,7 @@ struct ActivityView: View {
                 }
             }
             .buttonStyle(.plain)
+            .navigationLinkIndicatorVisibility(.hidden)
             
             Spacer(minLength: 8)
             
@@ -161,14 +162,17 @@ struct ActivityView: View {
                             .lineLimit(1)
                     }
                     
-                    Text(event.timestamp, style: .relative)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text(UserSongListItem.formatTimeAgo(event.timestamp, relativeTo: context.date))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
+        .navigationLinkIndicatorVisibility(.hidden)
         .simultaneousGesture(TapGesture().onEnded {
             markEventReadIfNeeded(event)
         })

@@ -10,6 +10,7 @@ struct FriendsView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var saveTarget: SharedSongPresentation?
+    @State private var selectedFriendId: String?
     
     var body: some View {
         NavigationStack {
@@ -55,6 +56,11 @@ struct FriendsView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $selectedFriendId) { friendId in
+                if let friend = friends.first(where: { $0.id == friendId }) {
+                    UserProfileView(user: friend, currentlyPlaying: friend.currentlyPlaying)
+                }
+            }
             .refreshable {
                 await loadData()
             }
@@ -105,81 +111,30 @@ struct FriendsView: View {
         }
     }
     
-    @ViewBuilder
     private func friendRow(for friend: User) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                UserProfileView(
-                    user: friend,
-                    currentlyPlaying: friend.currentlyPlaying
+        let isRemoving = friend.id.map(processingFriendIds.contains) ?? false
+        return ListenerRow(
+            username: friend.username,
+            profileImageUrl: friend.profileImageUrl,
+            song: friend.currentlyPlaying,
+            idleText: "Not playing",
+            onViewProfile: { selectedFriendId = friend.id },
+            onSaveSong: { song in
+                guard let friendId = friend.id else { return }
+                saveTarget = SharedSongPresentation(
+                    sharerUserId: friendId,
+                    sharerUsername: friend.username,
+                    song: song,
+                    source: "friendSave"
                 )
-            } label: {
-                ProfileAvatarView(profileImageUrl: friend.profileImageUrl, size: 44)
+            },
+            sourceUserId: {
+                guard let friendId = friend.id else { throw DiscoveryError.shareUnavailable }
+                return friendId
             }
-            .buttonStyle(.plain)
-            
-            VStack(alignment: .leading, spacing: 2) {
-                NavigationLink {
-                    UserProfileView(
-                        user: friend,
-                        currentlyPlaying: friend.currentlyPlaying
-                    )
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(friend.displayName)
-                            .font(.body)
-                            .foregroundColor(.primary)
-                        Text(friend.username)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .buttonStyle(.plain)
-                
-                if let song = friend.currentlyPlaying {
-                    Button {
-                        guard let friendId = friend.id else { return }
-                        saveTarget = SharedSongPresentation(
-                            sharerUserId: friendId,
-                            sharerUsername: friend.username,
-                            song: song,
-                            source: "friendSave"
-                        )
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("\(song.title) · \(song.artist)")
-                                .lineLimit(1)
-                            Text("·")
-                            ElapsedPlaybackTimeView(
-                                startTime: song.playbackDate,
-                                duration: song.duration,
-                                font: .caption,
-                                color: .accentColor
-                            )
-                        }
-                        .font(.caption)
-                        .foregroundColor(.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            
-            Spacer(minLength: 0)
-            
-            if let song = friend.currentlyPlaying {
-                SongShareButton(
-                    songId: song.id,
-                    title: song.title,
-                    artist: song.artist,
-                    albumTitle: song.albumTitle
-                )
-            }
-            
-            if let friendId = friend.id, processingFriendIds.contains(friendId) {
-                ProgressView()
-            }
-        }
-        .padding(.vertical, 4)
+        )
+        .opacity(isRemoving ? 0.5 : 1)
+        .disabled(isRemoving)
     }
     
     private func loadData() async {

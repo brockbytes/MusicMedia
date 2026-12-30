@@ -841,6 +841,10 @@ class AuthManager: ObservableObject {
             friends.append(friend)
         }
         
+        let ids = Set(friends.compactMap(\.id))
+        if friendIds != ids {
+            friendIds = ids
+        }
         return friends.sorted { $0.username.localizedCaseInsensitiveCompare($1.username) == .orderedAscending }
     }
     
@@ -1483,7 +1487,7 @@ class AuthManager: ObservableObject {
     private func deleteOwnedSocialData(userId: String, username: String) async {
         try? await db.collection("usernames").document(username.lowercased()).delete()
         try? await db.collection("userPermissions").document(userId).delete()
-        try? await db.collection("users").document(userId).collection("private").document("account").delete()
+        await deleteCollection(db.collection("users").document(userId).collection("private"))
         try? await nowPlayingDocument(for: userId).delete()
         await deleteCollection(db.collection("users").document(userId).collection("playHistory"))
         await deleteCollection(db.collection("users").document(userId).collection("pinnedSongs"))

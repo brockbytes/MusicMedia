@@ -121,7 +121,8 @@ struct Song: Codable, Identifiable, Hashable {
             "title": title,
             "artist": artist,
             "albumTitle": albumTitle,
-            "playbackDate": Timestamp(date: playbackDate)
+            "playbackDate": Timestamp(date: playbackDate),
+            "duration": duration
         ]
         if let artworkData = ArtworkStore.jpegData(for: id, sourceURL: artworkURL) {
             payload["artworkData"] = artworkData.base64EncodedString()

@@ -44,7 +44,7 @@ struct User: Identifiable, Codable {
     }
     
     enum ListeningPrivacy: String, Codable, CaseIterable {
-        /// Hidden from Nearby. Only friends see the full profile. Others
+        /// Only friends see the full profile and the Nearby row. Others
         /// can find the user in search and see just the photo, username,
         /// counts, and current song.
         case private_ = "private_"

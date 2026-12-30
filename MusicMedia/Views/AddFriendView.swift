@@ -65,6 +65,7 @@ struct AddFriendView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .navigationLinkIndicatorVisibility(.hidden)
                                 
                                 Spacer(minLength: 0)
                                 

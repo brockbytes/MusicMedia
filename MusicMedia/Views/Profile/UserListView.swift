@@ -32,6 +32,7 @@ struct UserListView: View {
                 }
                 .padding(.vertical, 4)
             }
+            .navigationLinkIndicatorVisibility(.hidden)
         }
         .listStyle(.plain)
         .overlay {

@@ -3,12 +3,10 @@ import SwiftUI
 struct NearbyView: View {
     @EnvironmentObject var musicManager: MusicManager
     @EnvironmentObject var authManager: AuthManager
-    @EnvironmentObject private var discoveryManager: DiscoveryManager
     @State private var selectedProfile: ProfilePresentation?
     @State private var saveTarget: SharedSongPresentation?
     @State private var saveError: String?
     @State private var showSaveError = false
-    @State private var shareLinkRequests: [String: Task<URL, Error>] = [:]
     
     var body: some View {
         NavigationStack {
@@ -18,28 +16,17 @@ struct NearbyView: View {
                 
                 if !isEmpty {
                     ForEach(Array(nearbyUsers), id: \.key) { _, update in
-                        Group {
-                            if let song = update.song {
-                                UserSongListItem(
-                                    song: song,
-                                    username: update.username,
-                                    profileImageUrl: update.profileImageUrl,
-                                    timestamp: song.playbackDate,
-                                    showsElapsedPlaybackTime: true,
-                                    onViewProfile: { showProfile(for: update) },
-                                    onSaveSong: {
-                                        Task { await presentNearbySave(for: update, song: song) }
-                                    },
-                                    shareLinkProvider: {
-                                        try await prepareNearbyShareLink(for: update, song: song)
-                                    }
-                                )
-                            } else {
-                                presenceRow(for: update)
-                            }
-                        }
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
+                        ListenerRow(
+                            username: update.username,
+                            profileImageUrl: update.profileImageUrl,
+                            song: update.song,
+                            idleText: "Nearby",
+                            onViewProfile: { showProfile(for: update) },
+                            onSaveSong: { song in
+                                Task { await presentNearbySave(for: update, song: song) }
+                            },
+                            sourceUserId: { try await nearbyUserId(for: update) }
+                        )
                     }
                 } else {
                     if let user = authManager.currentUser,
@@ -114,31 +101,6 @@ struct NearbyView: View {
         )
     }
 
-    /// Someone who is nearby but isn't playing anything.
-    private func presenceRow(for update: NearbyListeningUpdate) -> some View {
-        Button {
-            showProfile(for: update)
-        } label: {
-            HStack(spacing: 12) {
-                ProfileAvatarView(profileImageUrl: update.profileImageUrl, size: 50)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("@\(update.username)")
-                        .font(.body)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                    Text("Nearby")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
     private func presentNearbySave(for update: NearbyListeningUpdate, song: Song) async {
         do {
             let sharerUserId = try await nearbyUserId(for: update)
@@ -164,35 +126,6 @@ struct NearbyView: View {
             throw DiscoveryError.shareUnavailable
         }
         return userId
-    }
-
-    private func prepareNearbyShareLink(for update: NearbyListeningUpdate, song: Song) async throws -> URL {
-        guard let viewerId = authManager.currentUser?.id else {
-            throw DiscoveryError.notSignedIn
-        }
-        let key = "\(viewerId)_\(update.userId ?? update.username)_\(song.id)"
-        // Share and Copy Link join the same request and reuse its completed URL.
-        if let request = shareLinkRequests[key] {
-            return try await request.value
-        }
-        let request = Task { @MainActor in
-            let sourceUserId = try await nearbyUserId(for: update)
-            let share = try await discoveryManager.createShareLink(
-                songId: song.id,
-                title: song.title,
-                artist: song.artist,
-                albumTitle: song.albumTitle,
-                discoverySourceUserId: sourceUserId
-            )
-            return share.url
-        }
-        shareLinkRequests[key] = request
-        do {
-            return try await request.value
-        } catch {
-            shareLinkRequests.removeValue(forKey: key)
-            throw error
-        }
     }
 }
 

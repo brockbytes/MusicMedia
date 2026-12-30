@@ -6,10 +6,17 @@ final class MessageManager: ObservableObject {
     @Published private(set) var conversations: [ConversationPreview] = []
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
+    /// The mini player hides while a chat is open.
+    @Published var isChatOpen = false
+    /// "Delete for you" records by conversation ID.
+    @Published private(set) var hiddenMessages: [String: HiddenMessages] = [:]
     
     private let db = Firestore.firestore()
     private var conversationsListener: ListenerRegistration?
     private var messagesListener: ListenerRegistration?
+    private var hiddenMessagesListener: ListenerRegistration?
+    private var latestConversations: QuerySnapshot?
+    private static let hiddenMessagesPrefix = "hiddenMessages_"
     private var authManager: AuthManager?
     private var userCache: [String: User] = [:]
     
@@ -20,6 +27,7 @@ final class MessageManager: ObservableObject {
     func startListening(for userId: String) {
         stopListening()
         isLoading = true
+        listenToHiddenMessages(for: userId)
         
         conversationsListener = db.collection("conversations")
             .whereField("participantIds", arrayContains: userId)
@@ -39,6 +47,7 @@ final class MessageManager: ObservableObject {
                         return
                     }
                     
+                    self.latestConversations = snapshot
                     await self.handleConversationSnapshot(snapshot, currentUserId: userId)
                     self.isLoading = false
                 }
@@ -48,6 +57,10 @@ final class MessageManager: ObservableObject {
     func stopListening() {
         conversationsListener?.remove()
         conversationsListener = nil
+        hiddenMessagesListener?.remove()
+        hiddenMessagesListener = nil
+        hiddenMessages = [:]
+        latestConversations = nil
         stopListeningToMessages()
     }
     
@@ -90,7 +103,8 @@ final class MessageManager: ObservableObject {
         conversationId: String,
         text: String,
         senderId: String,
-        recipientId: String
+        recipientId: String,
+        replyToMessageId: String? = nil
     ) async throws {
         let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
         guard !trimmed.isEmpty else { return }
@@ -102,12 +116,13 @@ final class MessageManager: ObservableObject {
         let conversationRef = db.collection("conversations").document(conversationId)
         let timestamp = Timestamp()
         
-        let messageData: [String: Any] = [
+        var messageData: [String: Any] = [
             "senderId": senderId,
             "type": MessageContentType.text.rawValue,
             "text": trimmed,
             "timestamp": timestamp
         ]
+        messageData["replyToMessageId"] = replyToMessageId
         
         let lastMessage: [String: Any] = [
             "senderId": senderId,
@@ -123,6 +138,57 @@ final class MessageManager: ObservableObject {
             "updatedAt": timestamp,
             "unreadCounts.\(recipientId)": FieldValue.increment(Int64(1))
         ], forDocument: conversationRef)
+        try await batch.commit()
+    }
+    
+    /// Sets the user's reaction on a message, or removes it when `emoji` is nil.
+    /// Reacting to the other person's message also updates their Inbox row.
+    func setReaction(
+        _ emoji: String?,
+        on message: ChatMessage,
+        latestMessage: ChatMessage?,
+        conversationId: String,
+        userId: String,
+        recipientId: String
+    ) async throws {
+        let conversationRef = db.collection("conversations").document(conversationId)
+        let batch = db.batch()
+        batch.updateData([
+            "reactions.\(userId)": emoji ?? FieldValue.delete()
+        ], forDocument: conversationRef.collection("messages").document(message.id))
+        
+        let preview = conversations.first { $0.id == conversationId }
+        // True when the Inbox row is still showing this user's reaction.
+        let isShownInInbox = preview?.isLastMessageFromCurrentUser == true
+            && preview?.lastMessage?.contentType == .reaction
+            && preview?.lastMessage?.reactedMessageId == message.id
+        let isUnread = isShownInInbox && preview?.isReadByRecipient == false
+        
+        if let emoji, message.senderId == recipientId {
+            let timestamp = Timestamp()
+            var fields: [String: Any] = [
+                "lastMessage": [
+                    "senderId": userId,
+                    "type": MessageContentType.reaction.rawValue,
+                    "reactionEmoji": emoji,
+                    "messageId": message.id,
+                    "timestamp": timestamp
+                ],
+                "updatedAt": timestamp
+            ]
+            // Switching emoji before they've looked counts as one unread item.
+            if !isUnread {
+                fields["unreadCounts.\(recipientId)"] = FieldValue.increment(Int64(1))
+            }
+            batch.updateData(fields, forDocument: conversationRef)
+        } else if emoji == nil, isShownInInbox, let latestMessage {
+            var fields: [String: Any] = ["lastMessage": latestMessage.lastMessagePayload]
+            if isUnread {
+                fields["unreadCounts.\(recipientId)"] = FieldValue.increment(Int64(-1))
+            }
+            batch.updateData(fields, forDocument: conversationRef)
+        }
+        
         try await batch.commit()
     }
     
@@ -160,6 +226,53 @@ final class MessageManager: ObservableObject {
     func stopListeningToMessages() {
         messagesListener?.remove()
         messagesListener = nil
+    }
+    
+    private func listenToHiddenMessages(for userId: String) {
+        hiddenMessagesListener = privateCollection(for: userId)
+            .addSnapshotListener { [weak self] snapshot, error in
+                Task { @MainActor in
+                    guard let self, self.hiddenMessagesListener != nil else { return }
+                    guard let snapshot else {
+                        print("Hidden messages listener error: \(error?.localizedDescription ?? "unknown")")
+                        return
+                    }
+                    var hidden: [String: HiddenMessages] = [:]
+                    for document in snapshot.documents where document.documentID.hasPrefix(Self.hiddenMessagesPrefix) {
+                        let conversationId = String(document.documentID.dropFirst(Self.hiddenMessagesPrefix.count))
+                        hidden[conversationId] = HiddenMessages(data: document.data())
+                    }
+                    self.hiddenMessages = hidden
+                    if let conversations = self.latestConversations {
+                        await self.handleConversationSnapshot(conversations, currentUserId: userId)
+                    }
+                }
+            }
+    }
+    
+    /// "Delete for you": hides messages on all this user's devices. The other
+    /// person still has them. `messages` is the whole chat, oldest first.
+    func deleteForCurrentUser(
+        _ messageIds: Set<String>,
+        from messages: [ChatMessage],
+        conversationId: String,
+        userId: String
+    ) async throws {
+        guard !messageIds.isEmpty else { return }
+        let allHidden = messageIds.union(hiddenMessages[conversationId]?.messageIds ?? [])
+        var data: [String: Any] = ["messageIds": FieldValue.arrayUnion(Array(messageIds))]
+        if let newest = messages.last, allHidden.contains(newest.id) {
+            data["previewHiddenThrough"] = Timestamp(date: newest.timestamp)
+            data["visibleLastMessage"] = messages.last { !allHidden.contains($0.id) }?.lastMessagePayload
+                ?? FieldValue.delete()
+        }
+        try await privateCollection(for: userId)
+            .document(Self.hiddenMessagesPrefix + conversationId)
+            .setData(data, mergeFields: Array(data.keys))
+    }
+    
+    private func privateCollection(for userId: String) -> CollectionReference {
+        db.collection("users").document(userId).collection("private")
     }
     
     static func conversationId(between userId1: String, and userId2: String) -> String {
@@ -204,7 +317,9 @@ final class MessageManager: ObservableObject {
             return nil
         }
         
-        let lastMessage = (data["lastMessage"] as? [String: Any]).flatMap(ConversationLastMessage.init(data:))
+        let newestMessage = (data["lastMessage"] as? [String: Any]).flatMap(ConversationLastMessage.init(data:))
+        let hidden = hiddenMessages[document.documentID]
+        let lastMessage = hidden == nil ? newestMessage : hidden?.previewMessage(for: newestMessage)
         let unreadCount = Self.intValue(in: data["unreadCounts"], key: currentUserId)
         
         let lastReadAtMap = data["lastReadAt"] as? [String: Timestamp] ?? [:]
@@ -226,7 +341,8 @@ final class MessageManager: ObservableObject {
             lastMessage: lastMessage,
             unreadCount: unreadCount,
             isLastMessageFromCurrentUser: isLastMessageFromCurrentUser,
-            isReadByRecipient: isReadByRecipient
+            isReadByRecipient: isReadByRecipient,
+            recipientLastReadAt: recipientLastRead
         )
     }
     

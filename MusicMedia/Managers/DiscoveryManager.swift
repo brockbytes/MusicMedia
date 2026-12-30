@@ -10,6 +10,7 @@ final class DiscoveryManager: ObservableObject {
     
     private let db = Firestore.firestore()
     private var pendingShareId: String?
+    private var creditedShareRequests: [String: Task<URL, Error>] = [:]
     
     func handleIncomingURL(_ url: URL) {
         guard let shareId = Self.shareId(from: url) else { return }
@@ -68,6 +69,34 @@ final class DiscoveryManager: ObservableObject {
         
         try await db.collection("shareLinks").document(shareId).setData(share.firestorePayload)
         return share
+    }
+    
+    /// A link that credits the person the song came from. Share and Copy Link
+    /// join the same request and reuse its URL.
+    func creditedShareURL(for song: Song, sourceUserId: String) async throws -> URL {
+        guard let viewerId = Auth.auth().currentUser?.uid else {
+            throw DiscoveryError.notSignedIn
+        }
+        let key = "\(viewerId)_\(sourceUserId)_\(song.id)"
+        if let request = creditedShareRequests[key] {
+            return try await request.value
+        }
+        let request = Task { @MainActor in
+            try await createShareLink(
+                songId: song.id,
+                title: song.title,
+                artist: song.artist,
+                albumTitle: song.albumTitle,
+                discoverySourceUserId: sourceUserId
+            ).url
+        }
+        creditedShareRequests[key] = request
+        do {
+            return try await request.value
+        } catch {
+            creditedShareRequests[key] = nil
+            throw error
+        }
     }
     
     func saveSharedSongToLibrary(_ presentation: SharedSongPresentation) async throws -> DiscoverySaveResult {

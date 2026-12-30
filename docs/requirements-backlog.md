@@ -39,7 +39,7 @@ These features exist in the current app, or were implemented in this line of wor
 
 - Nearby uses MultipeerConnectivity to show what people around the user are listening to.
 - Nearby rows show song title, artist, album art, username, and elapsed playback time.
-- Discoverable and Public users appear in Nearby with their song. Private users never appear there, even to friends. See [Profile privacy](#profile-privacy).
+- Discoverable and Public users appear in Nearby with their song. Private users appear there only to friends. See [Profile privacy](#profile-privacy).
 - Each account has one Nearby row. A peer that disconnects is removed after about 20 seconds unless it reconnects.
 - Nearby currently-playing posts wait for the listen threshold. A skipped song is not broadcast.
 
@@ -47,20 +47,47 @@ These features exist in the current app, or were implemented in this line of wor
 
 - Users can send and accept friend requests, list friends, and remove friends.
 - Friends see a friend's currently playing song in every privacy mode.
-- Friend rows use `ElapsedPlaybackTimeView` for elapsed time.
+- Friends and Nearby use the same row, `ListenerRow`. Change rows there so both lists stay the same.
+- Tapping a friend's username opens their profile. Rows have no arrow.
 - Friends currently-playing posts wait for the listen threshold.
 
 ### Activity feed
 
 - Activity shows incoming friend requests and recent activity.
 - Current activity types: `friendRequestAccepted`, `newFollower`.
-- Unread rows are visually distinct. Tapping an activity row can open the actor's profile.
+- Unread rows are visually distinct. Tapping an activity row opens the actor's profile. Rows have no arrow.
+- Activity times read "Just now", then minutes, hours, or days. They never count seconds.
 
 ### Inbox / messaging
 
 - Inbox lists conversations with friends.
 - Users can compose a conversation and send text messages.
 - Conversations are limited to mutual friends by current Firestore rules.
+- Inbox rows show the username and a summary of the last activity. When the current user acted last, the summary is "Sent" or "Read". Unread incoming rows are bold with a count badge, capped at "9+".
+- Double-tap a message to react with a heart. Hold a message for an Instagram-style overlay: blur scrim, emoji bar above the bubble, and an action card below with timestamp, Reply, Forward, Copy, Delete for you, Report, and More. Each person has one reaction per message. Choosing the same emoji again removes it.
+- The + in the emoji bar opens every emoji, with search and recents.
+- Reply quotes a message in the composer and saves its ID as `replyToMessageId`. The sent bubble shows the original above it, and tapping that scrolls to the original. If the original is missing or the viewer deleted it, the quote reads "Message unavailable".
+- Delete for you opens selection mode with that message checked, then asks for confirmation. It removes the messages, and their Inbox preview, on all of that user's devices. The other person still has them. Records are in `users/{uid}/private/hiddenMessages_{conversationId}`.
+- Report and More are placeholders.
+- Sliding the chat left shows the time of each message on the right. Messages you sent slide left to make room. Received messages stay where they are. Releasing snaps your messages back. Mostly vertical drags still scroll.
+
+Planned Inbox work, modeled on Instagram. Build one at a time, in this order:
+
+| # | Feature | Status |
+|---|---|---|
+| 1 | Message reactions | Built and rules deployed, not tested on a device |
+| 2 | Send a song as a card with artwork that opens the save screen | Not started |
+| 3 | Chat screen layout: date labels, "Seen", avatars, profile from the header, jump to latest, no tab bar or mini player | Built, not tested on a device |
+| 4 | Typing indicator | Not started |
+| 5 | Reply to a specific message | Built, not tested on a device |
+| 6 | Unsend a message | Not started |
+| 7 | Search the Inbox | Not started |
+| 8 | Mute and delete conversations | Not started |
+| 9 | Send a playlist | Not started |
+| 10 | Send photos | Not started |
+| 11 | Voice messages | Not started |
+| 12 | Group chats | Not started |
+| 13 | Message requests from non-friends | Needs a decision, since messaging is friends only today |
 
 ### Profile
 
@@ -74,7 +101,7 @@ These features exist in the current app, or were implemented in this line of wor
 
 ### Profile privacy
 
-Decided December 29, 2026. Settings has three mutually exclusive modes: Private, Discoverable, and Public. New users start on Discoverable. "Anyone" means anyone signed in. Friends see the full profile in every mode.
+Decided December 29, 2026. Settings has three mutually exclusive modes: Private, Discoverable, and Public. New users start on Discoverable. "Anyone" means anyone signed in. Friends see the full profile, and each other in Nearby, in every mode.
 
 What a non-friend can see:
 
@@ -106,9 +133,10 @@ Status as of December 29, 2026:
 | Public counts, with lists limited to Public or friends | Done; counts seen on the simulator, lists not tested | Deployed |
 | Shared header layout, with the bio on Discoverable only | In the pending build, not tested on a device | Bio rule deployed; layout needs none |
 | One Nearby row per account, removed about 20 seconds after disconnect | In the pending build, not tested on a device | None needed |
+| Private users appear in Nearby to friends only | Builds, not tested on a device | None needed |
 | Profile picture upload | Done, seen working | Storage rules deployed |
 
-No rules are waiting to be deployed. Live versions: Firestore `4f8500b4-5633-4267-b555-6a2db3d21a6c`, Storage `f30409bd-1fd2-492e-ba59-f72895d7041f`. The app and rules changes are not committed to git yet.
+No rules are waiting to be deployed. Live versions: Firestore `1ae371dc-bbc1-4978-a0b6-3b94e2beba17`, Storage `f30409bd-1fd2-492e-ba59-f72895d7041f`.
 
 ### Now Playing
 

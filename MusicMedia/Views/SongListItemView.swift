@@ -200,6 +200,8 @@ struct UserSongListItem: View {
     }
     
     static func formatTimeAgo(_ date: Date, relativeTo now: Date = Date()) -> String {
+        // Never count seconds.
+        if now.timeIntervalSince(date) < 60 { return "Just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         formatter.dateTimeStyle = .named

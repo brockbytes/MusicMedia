@@ -1,6 +1,7 @@
 import Foundation
 import MultipeerConnectivity
 import Combine
+import CryptoKit
 
 @MainActor
 class NearbyConnectionManager: NSObject, ObservableObject {
@@ -13,6 +14,9 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private var currentProfileImageUrl: String?
     private var currentUserId: String?
     private var listeningPrivacy: User.ListeningPrivacy = .private_
+    private var friendIds: Set<String> = []
+    /// Friend tags received from each connected peer, by peer display name.
+    private var receivedFriendTags: [String: Set<String>] = [:]
     private var hasStarted = false
     @Published private(set) var connectedPeers: [MCPeerID] = []
     
@@ -135,6 +139,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         session.disconnect()
         nearbyUsers.removeAll()
         connectedPeers.removeAll()
+        receivedFriendTags.removeAll()
     }
     
     func updateIdentity(userId: String?, privacy: User.ListeningPrivacy) {
@@ -145,19 +150,29 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         
         guard shouldRestart else { return }
         // Update or remove this user on devices that are already connected.
+        sendFriendTags()
         sendCurrentState()
         if hasStarted, !isInBackground {
             restartDiscovery()
         }
     }
     
+    /// Shows or hides a Private user on connected devices as friendships change.
+    func updateFriends(_ friendIds: Set<String>) {
+        guard self.friendIds != friendIds else { return }
+        self.friendIds = friendIds
+        sendFriendTags()
+        if isPrivate {
+            sendCurrentState()
+        }
+    }
+    
     private func startServices() {
         guard !isInBackground else { return }
         print("🚀 Starting nearby services...")
-        if !isHidden {
-            print("📡 Starting advertising as: \(myPeerId.displayName)")
-            serviceAdvertiser.startAdvertisingPeer()
-        }
+        // Private users advertise too, or two Private friends could never connect.
+        print("📡 Starting advertising as: \(myPeerId.displayName)")
+        serviceAdvertiser.startAdvertisingPeer()
         
         print("🔍 Starting browsing for peers")
         serviceBrowser.startBrowsingForPeers()
@@ -288,22 +303,54 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         )
     }
     
-    /// Private users never appear in Nearby, even to friends.
-    private var isHidden: Bool { listeningPrivacy == .private_ }
+    private var isPrivate: Bool { listeningPrivacy == .private_ }
     
-    /// Sends the current song, or presence when nothing is playing. Hidden users
-    /// send a clear, which removes any row already on the peer's screen.
+    /// Private users appear in Nearby only to friends.
+    private func canSeeMe(_ peer: MCPeerID) -> Bool {
+        !isPrivate || isFriend(peer)
+    }
+    
+    /// True when both devices list the other's account as a friend.
+    private func isFriend(_ peer: MCPeerID) -> Bool {
+        guard let received = receivedFriendTags[peer.displayName] else { return false }
+        return !received.isDisjoint(with: friendTags(from: peer, to: myPeerId))
+    }
+    
+    /// One tag per friendship. Only the two friends' devices can match a tag, so
+    /// a Private user can find friends without telling strangers who they are.
+    private func friendTags(from sender: MCPeerID, to receiver: MCPeerID) -> Set<String> {
+        guard let currentUserId else { return [] }
+        return Set(friendIds.map { friendId in
+            let pair = [currentUserId, friendId].sorted().joined(separator: "|")
+            let value = "\(sender.displayName)|\(receiver.displayName)|\(pair)"
+            return Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+        })
+    }
+    
+    private func sendFriendTags(to requestedPeers: [MCPeerID]? = nil) {
+        for peer in requestedPeers ?? session.connectedPeers {
+            let message: [String: Any] = [
+                "type": "friendTags",
+                "tags": Array(friendTags(from: myPeerId, to: peer))
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: message) else { continue }
+            send(data, to: peer)
+        }
+    }
+    
+    /// Sends the current song, or presence when nothing is playing. Peers who
+    /// can't see this user get a clear, which removes any row already on screen.
     private func sendCurrentState(to requestedPeers: [MCPeerID]? = nil) {
         let peers = requestedPeers ?? session.connectedPeers
         guard !peers.isEmpty else { return }
         
-        let visibleData = isHidden
+        guard let clearData = try? JSONSerialization.data(withJSONObject: ["type": "songClear"]) else { return }
+        let visiblePeers = Set(peers.filter(canSeeMe))
+        let visibleData = visiblePeers.isEmpty
             ? nil
             : makeBroadcast().flatMap { try? JSONEncoder().encode($0) } ?? makePresenceData()
-        guard let data = visibleData
-                ?? (try? JSONSerialization.data(withJSONObject: ["type": "songClear"])) else { return }
         for peer in peers {
-            send(data, to: peer)
+            send(visiblePeers.contains(peer) ? visibleData ?? clearData : clearData, to: peer)
         }
     }
     
@@ -344,6 +391,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         try? await Task.sleep(for: .seconds(disconnectedPeerTimeout))
         guard !session.connectedPeers.contains(peerID) else { return }
         connectedPeers.removeAll { $0 == peerID }
+        receivedFriendTags.removeValue(forKey: peerID.displayName)
         nearbyUsers.removeValue(forKey: peerID.displayName)
         peerLastSuccessfulSendTimes.removeValue(forKey: peerID)
     }
@@ -422,6 +470,7 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     print("✅ Successfully connected to peer: \(peerID.displayName)")
                     resetReconnectionAttempts(for: peerID)
                     
+                    sendFriendTags(to: [peerID])
                     sendCurrentState(to: [peerID])
                 }
             case .notConnected:
@@ -460,6 +509,16 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     print("🛑 Received song clear from: \(peerID.displayName)")
                     nearbyUsers.removeValue(forKey: peerID.displayName)
                     updateLastSuccessfulSendTime(for: peerID)
+                    return
+                }
+                
+                if let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   dict["type"] as? String == "friendTags" {
+                    receivedFriendTags[peerID.displayName] = Set(dict["tags"] as? [String] ?? [])
+                    updateLastSuccessfulSendTime(for: peerID)
+                    if isPrivate {
+                        sendCurrentState(to: [peerID])
+                    }
                     return
                 }
                 
@@ -525,9 +584,8 @@ extension NearbyConnectionManager: MCNearbyServiceBrowserDelegate {
     func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String : String]?) {
         print("✨ Found peer: \(peerID.displayName)")
         // Only the peer with the lexicographically smaller name invites, so both
-        // devices do not invite each other at the same time. Hidden users aren't
-        // advertised, so nobody can invite them and they always invite.
-        guard isHidden || myPeerId.displayName < peerID.displayName else { return }
+        // devices do not invite each other at the same time.
+        guard myPeerId.displayName < peerID.displayName else { return }
         print("📨 Sending invitation to peer: \(peerID.displayName)")
         browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
     }

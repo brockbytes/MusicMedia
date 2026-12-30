@@ -154,6 +154,14 @@ final class ActivityManager: ObservableObject {
         }
         
         events = loadedEvents
+        
+        // Someone accepted a request, so unlock what friends can see right away.
+        if let authManager, loadedEvents.contains(where: { event in
+            event.type == .friendRequestAccepted
+                && event.actorUser.id.map { !authManager.friendIds.contains($0) } ?? false
+        }) {
+            await authManager.refreshFriendIds()
+        }
     }
     
     /// Creates activity events for friendships accepted before activity tracking existed.

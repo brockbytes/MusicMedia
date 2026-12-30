@@ -108,6 +108,7 @@ private struct AuthenticatedRootView: View {
                 userId: authManager.currentUser?.id,
                 privacy: authManager.currentUser?.listeningPrivacy ?? .private_
             )
+            musicManager.nearbyManager.updateFriends(authManager.friendIds)
             musicManager.nearbyManager.startIfNeeded()
             Task {
                 await musicManager.setup()
@@ -140,6 +141,9 @@ private struct AuthenticatedRootView: View {
                 userId: userId,
                 privacy: authManager.currentUser?.listeningPrivacy ?? .private_
             )
+        }
+        .onChange(of: authManager.friendIds) { _, friendIds in
+            musicManager.nearbyManager.updateFriends(friendIds)
         }
         .onChange(of: authManager.currentUser?.username) { _, _ in
             syncNearbyUserProfile()
@@ -174,11 +178,15 @@ private struct AuthenticatedRootView: View {
         }
     }
     
+    private var showsMiniPlayer: Bool {
+        musicManager.currentSong != nil && !messageManager.isChatOpen
+    }
+    
     @available(iOS 26.1, *)
     private var modernTabShell: some View {
         tabView
             .tabBarMinimizeBehavior(.never)
-            .tabViewBottomAccessory(isEnabled: musicManager.currentSong != nil) {
+            .tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
                 miniPlayerAccessory
             }
     }
@@ -188,7 +196,7 @@ private struct AuthenticatedRootView: View {
         tabView
             .tabBarMinimizeBehavior(.never)
             .tabViewBottomAccessory {
-                if musicManager.currentSong != nil {
+                if showsMiniPlayer {
                     miniPlayerAccessory
                 }
             }
@@ -203,7 +211,7 @@ private struct AuthenticatedRootView: View {
         ZStack(alignment: .bottom) {
             legacyTabView
             
-            if musicManager.currentSong != nil {
+            if showsMiniPlayer {
                 VStack(spacing: BottomBarMetrics.barSpacing) {
                     MiniPlayerView(style: .standalone)
                         .padding(.horizontal, BottomBarMetrics.horizontalInset)
