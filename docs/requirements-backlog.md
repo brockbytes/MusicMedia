@@ -16,7 +16,22 @@ App identity:
 
 ---
 
-## 1. Core Features
+## 1. Core Thesis
+
+MusicMedia's primary product is social connection through music, not music playback.
+
+Every music service ships a profile nobody uses because music is the product and people are secondary. MusicMedia inverts this: people are the product, and music is the signal that connects them.
+
+This means:
+
+- Social features take priority over music-source integrations. Nearby discovery, Friends, Activity, profiles, and Put You Onto come before Apple Music, Spotify, or Android work.
+- Music app integrations are interchangeable plumbing. The social graph and discovery mechanics are the moat.
+- When prioritizing any feature or deciding what to build next, ask whether it strengthens the social layer first.
+- The biggest audience goal is combining every music app into one social platform to reach the largest possible audience: everyone, not just Apple Music or Spotify users. Apple Music, Spotify, and eventually other integrations are means to that end. Each integration widens the funnel. The social layer is what retains users across services.
+
+---
+
+## 2. Core Features
 
 These features exist in the current app, or were implemented in this line of work and must be preserved.
 
@@ -24,13 +39,14 @@ These features exist in the current app, or were implemented in this line of wor
 
 - Nearby uses MultipeerConnectivity to show what people around the user are listening to.
 - Nearby rows show song title, artist, album art, username, and elapsed playback time.
-- Listening privacy applies: private listening is not shared.
+- Discoverable and Public users appear in Nearby with their song. Private users never appear there, even to friends. See [Profile privacy](#profile-privacy).
+- Each account has one Nearby row. A peer that disconnects is removed after about 20 seconds unless it reconnects.
 - Nearby currently-playing posts wait for the listen threshold. A skipped song is not broadcast.
 
 ### Friends
 
 - Users can send and accept friend requests, list friends, and remove friends.
-- Friends see a friend's currently playing song when listening privacy allows it.
+- Friends see a friend's currently playing song in every privacy mode.
 - Friend rows use `ElapsedPlaybackTimeView` for elapsed time.
 - Friends currently-playing posts wait for the listen threshold.
 
@@ -53,7 +69,46 @@ These features exist in the current app, or were implemented in this line of wor
 - Navigation bar is compact: username on the left, settings gear on the right. Profile does not use the collapsing large-title pattern.
 - Own profile shows Currently Playing immediately from local playback, with no listen threshold.
 - Own profile shows Pinned favorites and Recent Plays recorded by MusicMedia.
-- Other users' profiles show currently playing when privacy allows. Play history and pins are currently owner-only in Firestore.
+- Other users' profiles show currently playing, and show history and pins when the privacy mode allows. See [Profile privacy](#profile-privacy).
+- Users can upload their own profile picture. Storage rules require a signed-in user, their own user ID in the file name, an image type, and a size under 5 MB.
+
+### Profile privacy
+
+Decided December 29, 2026. Settings has three mutually exclusive modes: Private, Discoverable, and Public. New users start on Discoverable. "Anyone" means anyone signed in. Friends see the full profile in every mode.
+
+What a non-friend can see:
+
+| Content | Public | Discoverable | Private |
+|---|---|---|---|
+| Appears in Nearby | Yes | Yes | No, search only |
+| Photo and at-name | Yes | Yes | Yes |
+| Display name on the profile | Yes | No | No |
+| Currently playing song | Yes | Yes | Yes |
+| Social links | Yes | Yes | Yes |
+| Top-section counts: posts, followers, following | Yes | Yes | Yes |
+| Follower and following lists | Yes | No | No |
+| Bio | Yes | Yes | No |
+| Pinned songs and Recent Plays | Yes | No | No |
+
+- History follows the profile mode and has no separate setting. Decide the privacy of each new type of profile content individually, when it is built.
+- Counts added to the top section later are visible in every mode. On Discoverable and Private, non-friends see counts as plain numbers that do not open anything.
+- All modes use the same header layout: photo on the left, name and counts beside it, bio underneath on the left. Non-friends of Discoverable and Private users see the at-name in place of the display name.
+- Do not show a label saying which privacy mode a user is in.
+- `publicProfiles/{uid}` holds the fields anyone signed in can read. `users/{uid}` holds the full profile, readable only by the owner, friends, or anyone when the user is Public. Display names are on the public card so search by name works, even where the app hides them.
+- Adding someone as a friend requires an accepted friend request, enforced by the rules.
+
+Status as of December 29, 2026:
+
+| Item | App code | Rules |
+|---|---|---|
+| History hidden from non-friends on Discoverable and Private | Done, seen working on the simulator | Deployed |
+| Social links visible in every mode | In the pending build, not tested on a device | Deployed |
+| Public counts, with lists limited to Public or friends | Done; counts seen on the simulator, lists not tested | Deployed |
+| Shared header layout, with the bio on Discoverable only | In the pending build, not tested on a device | Bio rule deployed; layout needs none |
+| One Nearby row per account, removed about 20 seconds after disconnect | In the pending build, not tested on a device | None needed |
+| Profile picture upload | Done, seen working | Storage rules deployed |
+
+No rules are waiting to be deployed. Live versions: Firestore `4f8500b4-5633-4267-b555-6a2db3d21a6c`, Storage `f30409bd-1fd2-492e-ba59-f72895d7041f`. The app and rules changes are not committed to git yet.
 
 ### Now Playing
 
@@ -116,11 +171,11 @@ These features exist in the current app, or were implemented in this line of wor
 
 - Email/password, Google Sign-In, and a Sign in with Apple button exist in the auth UI.
 - New federated users complete a username profile before entering the app.
-- Settings includes listening privacy, permissions, sign out, and delete account.
+- Settings includes profile privacy, permissions, sign out, and delete account.
 
 ---
 
-## 2. Planned Features
+## 3. Planned Features
 
 Do not implement these until the user explicitly starts the work.
 
@@ -133,19 +188,19 @@ Do not implement these until the user explicitly starts the work.
 
 ### Discovery Counter / Put You Onto
 
-- Bookmarked. Design only.
-- Every song row can share a link containing sharer identity and song identity.
-- Opening a link does not count.
+- Implemented in the app: ambient Nearby/Friends tap-to-save, optional share buttons and `musicmedia://s/{shareId}` links, MusicKit library save, discovery events, profile badge, and Activity items.
+- A share button is optional. Tapping another user's currently playing song on Nearby or Friends and saving it credits that streamer.
+- Opening a link or tapping a row without saving does not count.
 - Credit is given only when the recipient explicitly saves the song to Apple Music through MusicKit, and the song was not already in their library.
 - Profile badge: "put you onto N songs".
-- Requires paid team / MusicKit library access.
+- MusicKit library save still depends on Apple Music authorization and may require the paid developer team.
+- Universal links on `musicmedia.app` are not set up yet.
 
 ### Activity feed items for shared-song saves
 
-- A qualifying discovery save must appear in the sharer's Activity feed.
-- Planned type: `sharedSongSaved`.
+- A qualifying discovery save appears in the sharer's Activity feed.
+- Type: `sharedSongSaved`.
 - Copy example: "alex saved a song you shared" with the song title on a second line.
-- Not implemented.
 
 ### Popularity signals
 
@@ -159,12 +214,13 @@ Listen counts must use committed listens after the threshold, not raw song chang
 
 ---
 
-## 3. Technical Constraints
+## 4. Technical Constraints
 
 - Firestore rules must be published before play history or pinned songs can save. Local `firestore.rules` is not enough.
-- Current owner-only rules cover `users/{uid}/playHistory` and `users/{uid}/pinnedSongs`. Now-playing reads respect listening privacy.
+- Only the owner can write `users/{uid}/playHistory` and `users/{uid}/pinnedSongs`. Reads follow the profile privacy mode. Anyone signed in can read now playing.
 - Email is private. It lives on `users/{uid}/private` and must not be written to the public user document. Rules block public email writes.
-- Listening privacy controls whether other users can see currently playing: Everyone, Friends, or Nobody.
+- The privacy mode is stored in `listeningPrivacy` as `private_`, `discoverable`, or `public_`. The retired `friendsOnly` value is read as Private.
+- Every account must open a build with public profile cards once before others can find it in search.
 - Sign in with Apple is required before App Store release if Google Sign-In is offered.
 - Sign in with Apple needs a paid Apple Developer team. The personal free team cannot use it.
 - Full MusicKit library import, catalog tokens, and library-save discovery also need the paid team.
@@ -174,7 +230,7 @@ Listen counts must use committed listens after the threshold, not raw song chang
 
 ---
 
-## 4. Design Principles
+## 5. Design Principles
 
 - Do not post every skipped song. History, Recent Plays, listen counts, Nearby posts, Friends currently-playing posts, and other social or discovery effects wait for the listen threshold.
 - Own currently playing is always instant: mini player, Now Playing, and the Currently Playing row on the user's own profile. No threshold on that display.
@@ -191,13 +247,24 @@ Listen counts must use committed listens after the threshold, not raw song chang
 
 ---
 
-## 5. Open Questions
+## 6. Open Questions
 
 - When should Apple Music library import start, relative to paid-team setup and Sign in with Apple restoration?
 - Which popularity signal ships first: follower count badge, listens total, or top genre/artist tag?
 - Discovery counter details still to confirm at implementation time: universal link vs custom URL scheme, MusicKit catalog matching when the system-player song ID is unstable, and privacy defaults for the public "put you onto" badge.
-- Should play history and pins remain owner-only, or later become visible on other profiles under listening privacy?
+- Should non-friends see the "put you onto N songs" line on Discoverable and Private profiles? It is hidden from them today.
 - Should the listen threshold stay in UserDefaults, or later sync through the user's Firestore settings?
+
+---
+
+## 7. Cross-Platform Constraints
+
+1. The long-term goal is Android support. iOS is the current platform.
+2. Sooner than Android, MusicMedia should incorporate Spotify alongside Apple Music as a music source.
+3. When adding any new feature, evaluate portability. Features that depend on Apple-only APIs, including MusicKit library writes, iOS-specific entitlements, and Sign in with Apple, are higher risk for cross-platform work. Design those features with abstraction layers, or flag them as iOS-only.
+4. The Put You Onto discovery credit flow currently depends on MusicKit library-save detection. On Spotify or Android, that credit path needs a different detection mechanism, such as Spotify's API or a manual confirm.
+5. The now-playing elapsed timer and play history threshold logic are platform-agnostic and portable.
+6. Firestore, the social graph, Activity feed, profiles, and messaging are already backend-based and portable.
 
 ---
 
@@ -205,10 +272,12 @@ Listen counts must use committed listens after the threshold, not raw song chang
 
 Before changing MusicMedia:
 
-1. Read the latest committed version of this file.
-2. Read `docs/apple-music-import-design.md` before any Apple Music import or discovery work.
-3. Do not implement planned features unless the user explicitly starts them.
-4. Keep own currently-playing display ungated, and keep history/social posts behind the user's listen threshold.
-5. Publish Firestore rules when adding collections or changing access.
-6. Do not put email or other private account fields on the public user document.
-7. Update this backlog, and commit that update when the user asks for a commit, if the change alters features, constraints, or principles.
+1. Read the latest committed version of this file, starting with the Core Thesis.
+2. Ask whether the proposed work strengthens the social layer before music-source or playback work.
+3. Read `docs/apple-music-import-design.md` before any Apple Music import or discovery work.
+4. Do not implement planned features unless the user explicitly starts them.
+5. Keep own currently-playing display ungated, and keep history/social posts behind the user's listen threshold.
+6. Publish Firestore rules when adding collections or changing access.
+7. Do not put email or other private account fields on the public user document.
+8. Update this backlog, and commit that update when the user asks for a commit, if the change alters features, constraints, or principles.
+9. Evaluate portability before adding a feature. Flag Apple-only APIs as iOS-only or isolate them behind an abstraction.

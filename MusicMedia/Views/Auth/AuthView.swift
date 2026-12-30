@@ -3,7 +3,17 @@ import AuthenticationServices
 import GoogleSignInSwift
 
 struct AuthView: View {
+    @EnvironmentObject var authManager: AuthManager
     @State private var isShowingLogin = true
+    @State private var email = ""
+    @State private var password = ""
+    @State private var username = ""
+    @State private var isSubmittingSignUp = false
+    @State private var signOutError: String?
+
+    private var showsSignIn: Bool {
+        isShowingLogin && !authManager.needsEmailSignUpCompletion
+    }
     
     var body: some View {
         NavigationStack {
@@ -21,33 +31,74 @@ struct AuthView: View {
                     }
                     .padding(.top, 40)
                     
-                    SocialSignInButtons()
+                    if showsSignIn {
+                        SocialSignInButtons()
+                    }
                     
                     // Auth Form
-                    if isShowingLogin {
-                        LoginView()
+                    if showsSignIn {
+                        LoginView(email: $email, password: $password)
                     } else {
-                        SignUpView()
+                        if authManager.needsEmailSignUpCompletion {
+                            Text("Your login already exists. Choose a username and confirm your credentials to finish creating your profile.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        SignUpView(
+                            email: $email,
+                            password: $password,
+                            username: $username,
+                            isLoading: $isSubmittingSignUp
+                        )
                     }
-                    
-                    // Toggle Button
-                    Button(action: { isShowingLogin.toggle() }) {
-                        Text(isShowingLogin ? "New user? Create an account" : "Already have an account? Sign in")
-                            .foregroundColor(.accentColor)
+
+                    if authManager.needsEmailSignUpCompletion {
+                        Button("Use a different account") {
+                            Task {
+                                do {
+                                    try await authManager.signOut()
+                                    isShowingLogin = true
+                                    password = ""
+                                } catch {
+                                    signOutError = error.localizedDescription
+                                }
+                            }
+                        }
+                    } else {
+                        Button(action: { isShowingLogin.toggle() }) {
+                            Text(isShowingLogin ? "New user? Create an account" : "Already have an account? Sign in")
+                                .foregroundColor(.accentColor)
+                        }
+                        .padding(.vertical, 8)
                     }
-                    .padding(.vertical, 8)
+                    if let signOutError {
+                        Text(signOutError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
                 .padding()
+                .disabled(isSubmittingSignUp)
             }
             .navigationBarHidden(true)
+            .onAppear {
+                if authManager.needsEmailSignUpCompletion {
+                    email = authManager.currentUser?.email ?? email
+                }
+            }
+            .onChange(of: authManager.needsEmailSignUpCompletion) { _, needsCompletion in
+                if needsCompletion {
+                    email = authManager.currentUser?.email ?? email
+                }
+            }
         }
     }
 }
 
 struct LoginView: View {
     @EnvironmentObject var authManager: AuthManager
-    @State private var email = ""
-    @State private var password = ""
+    @Binding var email: String
+    @Binding var password: String
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showingPasswordReset = false
@@ -102,11 +153,11 @@ struct LoginView: View {
         errorMessage = nil
         
         Task {
+            defer { isLoading = false }
             do {
                 try await authManager.signIn(email: email, password: password)
             } catch {
                 errorMessage = error.localizedDescription
-                isLoading = false
             }
         }
     }
@@ -114,12 +165,11 @@ struct LoginView: View {
 
 struct SignUpView: View {
     @EnvironmentObject var authManager: AuthManager
-    @State private var email = ""
-    @State private var password = ""
+    @Binding var email: String
+    @Binding var password: String
+    @Binding var username: String
+    @Binding var isLoading: Bool
     @State private var confirmPassword = ""
-    @State private var username = ""
-    @State private var displayName = ""
-    @State private var isLoading = false
     @State private var errorMessage: String?
     
     // Password requirements
@@ -133,7 +183,7 @@ struct SignUpView: View {
     private var isValidEmail: Bool {
         let emailRegex = "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}"
         let emailPredicate = NSPredicate(format:"SELF MATCHES %@", emailRegex)
-        return emailPredicate.evaluate(with: email)
+        return emailPredicate.evaluate(with: email.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     
     private var isValidPassword: Bool {
@@ -169,33 +219,14 @@ struct SignUpView: View {
     }
     
     private var isValidInput: Bool {
-        !email.isEmpty && !password.isEmpty && AuthManager.isValidUsername(username) &&
-        !displayName.isEmpty && password == confirmPassword &&
-        isValidEmail && isValidPassword
+        !email.isEmpty && !password.isEmpty && password == confirmPassword &&
+        isValidEmail && isValidPassword &&
+        AuthManager.isValidUsername(username.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Group {
-                TextField("Username", text: $username)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onChange(of: username) { _, _ in
-                        if errorMessage?.contains("username is already taken") ?? false {
-                            errorMessage = nil
-                        }
-                    }
-                
-                if !username.isEmpty && !AuthManager.isValidUsername(username) {
-                    Text(AuthManager.usernameRequirementMessage)
-                        .foregroundColor(.red)
-                        .font(.caption)
-                }
-                
-                TextField("Display Name", text: $displayName)
-                    .textFieldStyle(.roundedBorder)
-                
                 TextField("Email", text: $email)
                     .textFieldStyle(.roundedBorder)
                     .textContentType(.emailAddress)
@@ -232,6 +263,22 @@ struct SignUpView: View {
                         .foregroundColor(.red)
                         .font(.caption)
                 }
+
+                TextField("Username", text: $username)
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: username) { _, _ in
+                        errorMessage = nil
+                    }
+
+                Text(AuthManager.usernameRequirementMessage)
+                    .font(.caption)
+                    .foregroundStyle(
+                        username.isEmpty || AuthManager.isValidUsername(username.trimmingCharacters(in: .whitespacesAndNewlines))
+                        ? Color.secondary : Color.red
+                    )
             }
             
             if let error = errorMessage {
@@ -264,16 +311,16 @@ struct SignUpView: View {
         errorMessage = nil
         
         Task {
+            defer { isLoading = false }
             do {
                 try await authManager.signUp(
                     email: email,
                     password: password,
-                    username: username,
-                    displayName: displayName
+                    confirmPassword: confirmPassword,
+                    username: username
                 )
             } catch {
                 errorMessage = error.localizedDescription
-                isLoading = false
             }
         }
     }

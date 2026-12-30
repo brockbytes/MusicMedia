@@ -4,6 +4,7 @@ struct UserProfileView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject private var musicManager: MusicManager
     @EnvironmentObject private var activityManager: ActivityManager
+    @EnvironmentObject private var listeningHistoryManager: ListeningHistoryManager
     @Environment(\.dismiss) private var dismiss
     
     private let prefilledUser: User?
@@ -20,6 +21,8 @@ struct UserProfileView: View {
     @State private var isRespondingToRequest = false
     @State private var showRemoveFriendConfirmation = false
     @State private var showError = false
+    @State private var recentPlays: [PlayHistoryEntry] = []
+    @State private var pinnedSongs: [PinnedSong] = []
     
     init(user: User, currentlyPlaying: Song? = nil) {
         self.prefilledUser = user
@@ -45,10 +48,13 @@ struct UserProfileView: View {
         user ?? prefilledUser
     }
     
+    /// The profile's user ID when the viewer may see it in full, otherwise nil.
+    private var viewableUserId: String? {
+        guard let displayedUser, authManager.canViewListening(of: displayedUser) else { return nil }
+        return displayedUser.id
+    }
+    
     private var resolvedCurrentlyPlaying: Song? {
-        if let displayedUser, !authManager.canViewListening(of: displayedUser) {
-            return nil
-        }
         if let username = displayedUser?.username,
            let nearbySong = musicManager.nearbyManager.nearbyUsers.values.first(where: { $0.username == username })?.song {
             return nearbySong
@@ -86,6 +92,10 @@ struct UserProfileView: View {
                         if let resolvedCurrentlyPlaying {
                             currentlyPlayingSection(song: resolvedCurrentlyPlaying)
                         }
+                        
+                        if viewableUserId != nil {
+                            ListeningHistorySections(pinnedSongs: pinnedSongs, recentPlays: recentPlays)
+                        }
                     }
                     .padding(.top, 12)
                 }
@@ -103,6 +113,10 @@ struct UserProfileView: View {
         }
         .task {
             await loadProfile()
+        }
+        // Reloads when the profile loads or friendship changes what's visible.
+        .task(id: viewableUserId) {
+            await loadHistory()
         }
         .confirmationDialog(
             "Remove Friend?",
@@ -125,28 +139,45 @@ struct UserProfileView: View {
         }
     }
     
+    /// Every tier shares this layout. Non-friends of a Private or Discoverable user
+    /// see the at-name instead of the display name and counts that don't open
+    /// anything. Private also hides the bio.
     @ViewBuilder
     private func profileHeader(for user: User) -> some View {
+        let isLimited = viewableUserId == nil
         VStack(spacing: 12) {
             HStack(alignment: .top, spacing: 20) {
                 profileImage(for: user)
                 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(user.displayName)
+                    Text(isLimited ? "@\(user.username)" : user.displayName)
                         .font(.subheadline)
                     
                     HStack(spacing: 30) {
-                        statItem(value: user.posts.count, label: "Posts")
-                        statItem(value: user.followers.count, label: "Followers")
-                        statItem(value: user.following.count, label: "Following")
+                        if !isLimited {
+                            statItem(value: user.posts.count, label: "Posts")
+                            UserListStat(title: "Followers", userIds: user.followers)
+                            UserListStat(title: "Following", userIds: user.following)
+                        } else if let counts = user.publicCounts {
+                            statItem(value: counts.posts, label: "Posts")
+                            statItem(value: counts.followers, label: "Followers")
+                            statItem(value: counts.following, label: "Following")
+                        }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             
-            if let bio = user.bio, !bio.isEmpty {
+            if !isLimited || user.listeningPrivacy != .private_, let bio = user.bio, !bio.isEmpty {
                 Text(bio)
                     .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            
+            if user.discoveryCount > 0, isOwnProfile || authManager.canViewListening(of: user) {
+                Text(user.discoveryCount == 1 ? "put you onto 1 song" : "put you onto \(user.discoveryCount) songs")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -287,6 +318,16 @@ struct UserProfileView: View {
         }
         
         isLoading = false
+    }
+    
+    private func loadHistory() async {
+        recentPlays = []
+        pinnedSongs = []
+        guard let viewableUserId else { return }
+        let history = await listeningHistoryManager.fetchHistory(for: viewableUserId)
+        guard !Task.isCancelled else { return }
+        recentPlays = history.recentPlays
+        pinnedSongs = history.pinnedSongs
     }
     
     private func loadFriendRequestState(for user: User) async {

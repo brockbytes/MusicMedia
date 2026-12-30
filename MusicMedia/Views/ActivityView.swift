@@ -51,8 +51,13 @@ struct ActivityView: View {
                 }
             }
             .listStyle(.plain)
-            .scrollUpLargeTitle("Activity")
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Activity")
+                        .font(.title3)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if !incomingRequests.isEmpty {
                         Text("\(incomingRequests.count)")
@@ -66,6 +71,7 @@ struct ActivityView: View {
                     }
                 }
             }
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable {
                 await reloadFriendRequests()
             }
@@ -147,6 +153,13 @@ struct ActivityView: View {
                         .fontWeight(event.isRead ? .regular : .semibold)
                         .foregroundColor(.primary)
                         .multilineTextAlignment(.leading)
+                    
+                    if let songTitle = event.songTitle, !songTitle.isEmpty {
+                        Text(songTitle)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                     
                     Text(event.timestamp, style: .relative)
                         .font(.caption)

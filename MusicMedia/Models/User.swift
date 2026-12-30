@@ -18,21 +18,19 @@ struct User: Identifiable, Codable {
     var discoveryDistance: Double
     var notificationSettings: NotificationSettings
     var socialMediaLinks: [String: String]
+    var discoveryCount: Int
+    /// Set only when loaded from the public card, where the lists are hidden.
+    var publicCounts: PublicCounts?
     
-    var sharesListening: Bool {
-        listeningPrivacy != .private_
+    struct PublicCounts {
+        let posts: Int
+        let followers: Int
+        let following: Int
     }
     
     func canShareListening(withViewerId viewerId: String?, isFriend: Bool) -> Bool {
         if let viewerId, viewerId == id { return true }
-        switch listeningPrivacy {
-        case .public_:
-            return true
-        case .friendsOnly:
-            return isFriend
-        case .private_:
-            return false
-        }
+        return listeningPrivacy == .public_ || isFriend
     }
     
     // Friend-related computed properties — prefer AuthManager.isFriend(_:) for accurate checks
@@ -45,20 +43,29 @@ struct User: Identifiable, Codable {
         get { false } // TODO: Implement friend request check logic
     }
     
-    enum ListeningPrivacy: String, Codable {
-        case public_ = "public_"
-        case friendsOnly = "friendsOnly"
+    enum ListeningPrivacy: String, Codable, CaseIterable {
+        /// Hidden from Nearby. Only friends see the full profile. Others
+        /// can find the user in search and see just the photo, username,
+        /// counts, and current song.
         case private_ = "private_"
+        /// Nearby works like public, but non-friends see only the photo,
+        /// username, counts, bio, and current song on the profile.
+        case discoverable = "discoverable"
+        /// Anyone signed in sees everything.
+        case public_ = "public_"
+        
+        /// Maps saved values, including the retired "friendsOnly", to a tier.
+        init(storedValue: String?) {
+            switch storedValue {
+            case "public_": self = .public_
+            case "discoverable", nil: self = .discoverable
+            default: self = .private_
+            }
+        }
         
         init(from decoder: Decoder) throws {
             let container = try decoder.singleValueContainer()
-            let rawValue = try container.decode(String.self)
-            switch rawValue {
-            case "public_": self = .public_
-            case "friendsOnly": self = .friendsOnly
-            case "private_": self = .private_
-            default: self = .public_
-            }
+            self.init(storedValue: try container.decode(String.self))
         }
     }
     
@@ -94,13 +101,14 @@ struct User: Identifiable, Codable {
         self.followers = []
         self.following = []
         self.posts = []
-        self.listeningPrivacy = .public_
+        self.listeningPrivacy = .discoverable
         self.discoveryDistance = 1000 // Default 1km
         self.notificationSettings = NotificationSettings()
         self.profileImageUrl = nil
         self.bio = nil
         self.currentlyPlaying = nil
         self.socialMediaLinks = [:]
+        self.discoveryCount = 0
     }
     
     init(from decoder: Decoder) throws {
@@ -117,20 +125,18 @@ struct User: Identifiable, Codable {
         self.following = try container.decodeIfPresent([String].self, forKey: .following) ?? []
         self.posts = try container.decodeIfPresent([Post].self, forKey: .posts) ?? []
         
-        // Special handling for listeningPrivacy
-        if let privacyString = try container.decodeIfPresent(String.self, forKey: .listeningPrivacy) {
-            switch privacyString {
-            case "public_": self.listeningPrivacy = .public_
-            case "friendsOnly": self.listeningPrivacy = .friendsOnly
-            case "private_": self.listeningPrivacy = .private_
-            default: self.listeningPrivacy = .public_
-            }
-        } else {
-            self.listeningPrivacy = .public_
-        }
+        self.listeningPrivacy = ListeningPrivacy(
+            storedValue: try container.decodeIfPresent(String.self, forKey: .listeningPrivacy)
+        )
         
         self.discoveryDistance = try container.decodeIfPresent(Double.self, forKey: .discoveryDistance) ?? 1000
         self.socialMediaLinks = try container.decodeIfPresent([String: String].self, forKey: .socialMediaLinks) ?? [:]
+        self.discoveryCount = try container.decodeIfPresent(Int.self, forKey: .discoveryCount) ?? 0
+        if let posts = try container.decodeIfPresent(Int.self, forKey: .postsCount),
+           let followers = try container.decodeIfPresent(Int.self, forKey: .followersCount),
+           let following = try container.decodeIfPresent(Int.self, forKey: .followingCount) {
+            self.publicCounts = PublicCounts(posts: posts, followers: followers, following: following)
+        }
         
         // Handle notification settings
         if let notificationDict = try container.decodeIfPresent([String: Bool].self, forKey: .notificationSettings) {
@@ -160,6 +166,7 @@ struct User: Identifiable, Codable {
         try container.encode(discoveryDistance, forKey: .discoveryDistance)
         try container.encode(notificationSettings, forKey: .notificationSettings)
         try container.encode(socialMediaLinks, forKey: .socialMediaLinks)
+        try container.encode(discoveryCount, forKey: .discoveryCount)
     }
     
     enum CodingKeys: String, CodingKey {
@@ -178,5 +185,9 @@ struct User: Identifiable, Codable {
         case discoveryDistance
         case notificationSettings
         case socialMediaLinks
+        case discoveryCount
+        case postsCount
+        case followersCount
+        case followingCount
     }
 } 

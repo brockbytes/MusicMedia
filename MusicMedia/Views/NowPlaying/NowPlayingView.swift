@@ -106,6 +106,13 @@ struct NowPlayingView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(isUpdatingPin)
                     .padding(.horizontal)
+                    
+                    SongShareButton(
+                        songId: track.id,
+                        title: track.title,
+                        artist: track.artist,
+                        albumTitle: track.albumTitle
+                    )
                 } else {
                     VStack(spacing: 20) {
                         Image(systemName: "music.note")

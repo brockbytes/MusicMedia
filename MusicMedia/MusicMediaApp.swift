@@ -19,6 +19,7 @@ struct MusicMediaApp: App {
     @StateObject private var messageManager = MessageManager()
     @StateObject private var activityManager = ActivityManager()
     @StateObject private var listeningHistoryManager = ListeningHistoryManager()
+    @StateObject private var discoveryManager = DiscoveryManager()
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
     
     var body: some Scene {
@@ -50,8 +51,18 @@ struct MusicMediaApp: App {
             .environmentObject(messageManager)
             .environmentObject(activityManager)
             .environmentObject(listeningHistoryManager)
+            .environmentObject(discoveryManager)
             .onOpenURL { url in
-                GIDSignIn.sharedInstance.handle(url)
+                if url.scheme == "musicmedia" {
+                    discoveryManager.handleIncomingURL(url)
+                } else {
+                    GIDSignIn.sharedInstance.handle(url)
+                }
+            }
+            .onChange(of: authManager.isAuthenticated) { _, isAuthenticated in
+                if isAuthenticated {
+                    Task { await discoveryManager.openPendingShareIfPossible() }
+                }
             }
             .onAppear {
                 messageManager.configure(authManager: authManager)
@@ -71,6 +82,7 @@ private struct AuthenticatedRootView: View {
     @EnvironmentObject var messageManager: MessageManager
     @EnvironmentObject var activityManager: ActivityManager
     @EnvironmentObject var listeningHistoryManager: ListeningHistoryManager
+    @EnvironmentObject var discoveryManager: DiscoveryManager
     
     var body: some View {
         Group {
@@ -82,16 +94,19 @@ private struct AuthenticatedRootView: View {
                 legacyTabShell
             }
         }
+        .sheet(item: $discoveryManager.pendingShare) { presentation in
+            SharedSongView(presentation: presentation)
+        }
         .onAppear {
             syncNearbyUserProfile()
             startSocialListeners()
+            Task { await discoveryManager.openPendingShareIfPossible() }
             musicManager.persistCurrentlyPlaying = { song in
                 await authManager.updateCurrentlyPlaying(song)
             }
             musicManager.nearbyManager.updateIdentity(
                 userId: authManager.currentUser?.id,
-                friendIds: authManager.friendIds,
-                privacy: authManager.currentUser?.listeningPrivacy ?? .public_
+                privacy: authManager.currentUser?.listeningPrivacy ?? .private_
             )
             musicManager.nearbyManager.startIfNeeded()
             Task {
@@ -119,15 +134,12 @@ private struct AuthenticatedRootView: View {
                 await notePlaybackAndPublishIfCommitted()
             }
         }
-        .onChange(of: authManager.friendIds) { _, friendIds in
-            musicManager.nearbyManager.updateIdentity(
-                userId: authManager.currentUser?.id,
-                friendIds: friendIds,
-                privacy: authManager.currentUser?.listeningPrivacy ?? .public_
-            )
-        }
-        .onChange(of: authManager.currentUser?.id) { _, _ in
+        .onChange(of: authManager.currentUser?.id) { _, userId in
             startSocialListeners()
+            musicManager.nearbyManager.updateIdentity(
+                userId: userId,
+                privacy: authManager.currentUser?.listeningPrivacy ?? .private_
+            )
         }
         .onChange(of: authManager.currentUser?.username) { _, _ in
             syncNearbyUserProfile()
@@ -138,12 +150,8 @@ private struct AuthenticatedRootView: View {
         .onChange(of: authManager.currentUser?.listeningPrivacy) { _, privacy in
             musicManager.nearbyManager.updateIdentity(
                 userId: authManager.currentUser?.id,
-                friendIds: authManager.friendIds,
-                privacy: privacy ?? .public_
+                privacy: privacy ?? .private_
             )
-            if privacy != .private_, let song = musicManager.socialCurrentlyPlaying {
-                Task { await authManager.updateCurrentlyPlaying(song) }
-            }
         }
     }
     
@@ -161,7 +169,6 @@ private struct AuthenticatedRootView: View {
         Task {
             await activityManager.prepareFeed(for: userId)
         }
-        musicManager.nearbyManager.setSharingEnabled(authManager.currentUser?.sharesListening ?? true)
         Task {
             await listeningHistoryManager.load()
         }

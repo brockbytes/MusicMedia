@@ -92,7 +92,9 @@ final class ActivityManager: ObservableObject {
                 type: existing.type,
                 actorUser: existing.actorUser,
                 timestamp: existing.timestamp,
-                isRead: true
+                isRead: true,
+                songTitle: existing.songTitle,
+                actorUnavailable: existing.actorUnavailable
             )
         }
     }
@@ -198,16 +200,19 @@ final class ActivityManager: ObservableObject {
             return nil
         }
         
-        guard let actorUser = try? await authManager.fetchUserProfile(userId: actorUserId) else {
+        let actorUser = try? await authManager.fetchUserProfile(userId: actorUserId)
+        if actorUser == nil && type != .sharedSongSaved {
             return nil
         }
         
         return ActivityEvent(
             id: document.documentID,
             type: type,
-            actorUser: actorUser,
+            actorUser: actorUser ?? User(username: "Someone", email: "", displayName: "Someone"),
             timestamp: timestamp,
-            isRead: data["read"] as? Bool ?? false
+            isRead: data["read"] as? Bool ?? false,
+            songTitle: data["songTitle"] as? String,
+            actorUnavailable: actorUser == nil
         )
     }
     

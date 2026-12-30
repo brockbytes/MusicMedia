@@ -58,7 +58,6 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
-            .scrollUpLargeTitle("Inbox")
             .navigationDestination(item: $activeConversation) { conversation in
                 ConversationView(
                     conversationId: conversation.id,
@@ -66,6 +65,12 @@ struct InboxView: View {
                 )
             }
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Inbox")
+                        .font(.title3)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(action: { showingCompose = true }) {
                         Image(systemName: "square.and.pencil")
@@ -73,6 +78,7 @@ struct InboxView: View {
                     .accessibilityLabel("Compose message")
                 }
             }
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showingCompose) {
                 ComposeConversationView { conversationId, friend in
                     activeConversation = ActiveConversation(

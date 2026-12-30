@@ -91,10 +91,15 @@ final class ListeningHistoryManager: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         
+        (recentPlays, pinnedSongs) = await fetchHistory(for: userId)
+    }
+    
+    /// Loads any user's history. Firestore rules return nothing unless the
+    /// viewer is allowed by that user's privacy setting.
+    func fetchHistory(for userId: String) async -> (recentPlays: [PlayHistoryEntry], pinnedSongs: [PinnedSong]) {
         async let plays = fetchRecentPlays(for: userId)
         async let pins = fetchPinnedSongs(for: userId)
-        recentPlays = await plays
-        pinnedSongs = await pins
+        return await (plays, pins)
     }
     
     func recordPlay(_ song: Song) async {

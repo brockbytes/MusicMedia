@@ -50,12 +50,18 @@ struct AddFriendView: View {
                                     UserProfileView(user: user)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(user.displayName)
-                                            .font(.body)
-                                            .foregroundColor(.primary)
-                                        Text(user.username)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
+                                        if authManager.canViewListening(of: user) {
+                                            Text(user.displayName)
+                                                .font(.body)
+                                                .foregroundColor(.primary)
+                                            Text(user.username)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        } else {
+                                            Text("@\(user.username)")
+                                                .font(.body)
+                                                .foregroundColor(.primary)
+                                        }
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -112,7 +118,7 @@ struct AddFriendView: View {
                 .cornerRadius(20)
         } else {
             Button(action: { sendFriendRequest(to: user) }) {
-                Text("Add")
+                Text("Add Friend")
                     .font(.caption)
                     .fontWeight(.medium)
                     .padding(.horizontal, 12)

@@ -16,7 +16,7 @@ struct EmailVerificationView: View {
                 .font(.title2)
                 .fontWeight(.bold)
             
-            Text("We've sent a verification email to your inbox. Please verify your email address to continue.")
+            Text("Check your inbox and verify your email address to continue. If you haven't received an email, tap Resend Verification Email.")
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
                 .padding(.horizontal)

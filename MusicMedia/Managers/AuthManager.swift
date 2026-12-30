@@ -17,7 +17,9 @@ class AuthManager: ObservableObject {
     @Published var authError: AuthError?
     @Published var needsEmailVerification = false
     @Published var needsProfileSetup = false
+    @Published private(set) var needsEmailSignUpCompletion = false
     @Published private(set) var friendIds: Set<String> = []
+    private var lastSyncedPublicProfile: (userId: String, card: NSDictionary)?
     private var currentAppleNonce: String?
     
     private let auth = Auth.auth()
@@ -35,6 +37,8 @@ class AuthManager: ObservableObject {
                 Task {
                     do {
                         try await self.fetchUserData(userId: user.uid)
+                    } catch AuthError.userDataNotFound {
+                        self.prepareMissingProfile(for: user)
                     } catch {
                         print("Error fetching user data: \(error)")
                     }
@@ -54,6 +58,8 @@ class AuthManager: ObservableObject {
             Task {
                 do {
                     try await fetchUserData(userId: currentUser.uid)
+                } catch AuthError.userDataNotFound {
+                    self.prepareMissingProfile(for: currentUser)
                 } catch {
                     print("Error fetching initial user data: \(error)")
                     self.isAuthenticated = false
@@ -93,8 +99,7 @@ class AuthManager: ObservableObject {
                             self.isAuthenticated = false
                         }
                     } catch AuthError.userDataNotFound {
-                        self.needsProfileSetup = true
-                        self.isAuthenticated = true
+                        self.prepareMissingProfile(for: firebaseUser)
                     } catch {
                         print("❌ Error fetching user data after auth state change: \(error)")
                         self.currentUser = nil
@@ -154,6 +159,12 @@ class AuthManager: ObservableObject {
                         self.isAuthenticated = false
                     }
                 }
+            } catch AuthError.userDataNotFound {
+                await MainActor.run {
+                    if let user = self.auth.currentUser {
+                        self.prepareMissingProfile(for: user)
+                    }
+                }
             } catch {
                 print("❌ Error restoring session: \(error)")
                 await MainActor.run {
@@ -164,58 +175,87 @@ class AuthManager: ObservableObject {
         }
     }
     
-    func signUp(email: String, password: String, username: String, displayName: String) async throws {
+    func signUp(email: String, password: String, confirmPassword: String, username: String) async throws {
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidUsername(username) else {
+            throw AuthError.unknown(message: Self.usernameRequirementMessage)
+        }
+        guard email.range(of: "^[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}$", options: .regularExpression) != nil else {
+            throw AuthError.invalidEmail
+        }
+        guard password == confirmPassword else {
+            throw AuthError.unknown(message: "Passwords do not match")
+        }
+        guard password.count >= 8,
+              password.contains(where: { $0.isUppercase }),
+              password.contains(where: { $0.isLowercase }),
+              password.contains(where: { $0.isNumber }),
+              password.contains(where: { !$0.isLetter && !$0.isNumber }) else {
+            throw AuthError.weakPassword
+        }
+        guard !isSigningUp else {
+            throw AuthError.unknown(message: "Account creation is already in progress.")
+        }
         isSigningUp = true
         defer { isSigningUp = false }
+        authError = nil
 
         do {
-            // Create Firebase Auth user first so Firestore rules allow the username query
-            let authResult: AuthDataResult
-            do {
-                authResult = try await auth.createUser(withEmail: email, password: password)
-            } catch let error as NSError {
-                switch error.code {
-                case AuthErrorCode.emailAlreadyInUse.rawValue:
-                    throw AuthError.emailAlreadyInUse
-                case AuthErrorCode.invalidEmail.rawValue:
-                    throw AuthError.invalidEmail
-                case AuthErrorCode.weakPassword.rawValue:
-                    throw AuthError.weakPassword
-                default:
-                    throw AuthError.unknown(message: error.localizedDescription)
+            let firebaseUser: FirebaseAuth.User
+            let isNewAccount: Bool
+            if needsEmailSignUpCompletion,
+               let existingUser = auth.currentUser,
+               existingUser.email?.caseInsensitiveCompare(email) == .orderedSame {
+                let credential = EmailAuthProvider.credential(withEmail: email, password: password)
+                try await existingUser.reauthenticate(with: credential)
+                firebaseUser = existingUser
+                isNewAccount = false
+
+                // A previous attempt may have committed despite losing its
+                // response. Never overwrite an already-completed profile.
+                let existingProfile = try await db.collection("users").document(existingUser.uid).getDocument(source: .server)
+                if existingProfile.exists {
+                    try await fetchUserData(userId: existingUser.uid)
+                    isAuthenticated = true
+                    return
                 }
-            }
-
-            let userId = authResult.user.uid
-            let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            guard Self.isValidUsername(trimmedUsername) else {
-                try await authResult.user.delete()
-                throw AuthError.unknown(message: Self.usernameRequirementMessage)
-            }
-
-            do {
+            } else {
                 do {
-                    try await ensureUsernameAvailable(trimmedUsername)
-                } catch {
-                    try await authResult.user.delete()
-                    throw error
+                    firebaseUser = (try await auth.createUser(withEmail: email, password: password)).user
+                    isNewAccount = true
+                } catch let error as NSError {
+                    switch error.code {
+                    case AuthErrorCode.emailAlreadyInUse.rawValue:
+                        throw AuthError.emailAlreadyInUse
+                    case AuthErrorCode.invalidEmail.rawValue:
+                        throw AuthError.invalidEmail
+                    case AuthErrorCode.weakPassword.rawValue:
+                        throw AuthError.weakPassword
+                    default:
+                        throw AuthError.unknown(message: error.localizedDescription)
+                    }
                 }
+            }
 
-                try await authResult.user.sendEmailVerification()
-                needsEmailVerification = true
+            // Display names are editable later; no separate profile gate is
+            // needed for email signup.
+            var profile = User(username: username, email: email, displayName: username)
+            profile.id = firebaseUser.uid
+            try await createEmailProfile(profile, for: firebaseUser, isNewAccount: isNewAccount)
+            currentUser = profile
+            needsProfileSetup = false
+            needsEmailSignUpCompletion = false
+            needsEmailVerification = Self.requiresEmailVerification(for: firebaseUser)
+            isInitialized = true
+            isAuthenticated = true
 
-                let user = User(username: trimmedUsername, email: email, displayName: trimmedDisplayName)
-                try await createUserProfile(user, userId: userId, email: email)
-
-                try await fetchUserData(userId: userId)
-                isAuthenticated = true
+            do {
+                if needsEmailVerification {
+                    try await firebaseUser.sendEmailVerification()
+                }
             } catch {
-                if auth.currentUser?.uid == userId {
-                    try? await authResult.user.delete()
-                }
-                throw error
+                print("Could not send verification email; use Resend Verification Email: \(error)")
             }
         } catch let error as AuthError {
             authError = error
@@ -226,16 +266,85 @@ class AuthManager: ObservableObject {
             throw authError
         }
     }
+
+    private func createEmailProfile(_ profile: User, for firebaseUser: FirebaseAuth.User, isNewAccount: Bool) async throws {
+        var attemptedProfileWrite = false
+        do {
+            try await ensureUsernameAvailable(profile.username)
+            attemptedProfileWrite = true
+            // This transaction includes users/{uid}, usernames/{lowercase},
+            // and users/{uid}/private/account. None are written separately.
+            try await createUserProfile(profile, userId: firebaseUser.uid, email: profile.email)
+        } catch {
+            let profileError = error
+            if attemptedProfileWrite {
+                let savedProfile: DocumentSnapshot
+                do {
+                    savedProfile = try await db.collection("users").document(firebaseUser.uid).getDocument(source: .server)
+                } catch {
+                    // Auth and Firestore cannot share an atomic transaction.
+                    // Do not delete the login if a commit may have succeeded.
+                    prepareMissingProfile(for: firebaseUser)
+                    throw AuthError.unknown(message: "Could not confirm account creation. Sign in with this email to resume signup. \(profileError.localizedDescription)")
+                }
+                if let data = savedProfile.data() {
+                    let savedUsername = (data["usernameLower"] as? String) ?? (data["username"] as? String)?.lowercased()
+                    guard savedUsername == profile.username.lowercased() else {
+                        prepareMissingProfile(for: firebaseUser)
+                        throw AuthError.unknown(message: "This account already has a profile. Please sign in.")
+                    }
+                    return
+                }
+            }
+
+            if isNewAccount {
+                do {
+                    try await firebaseUser.delete()
+                } catch {
+                    prepareMissingProfile(for: firebaseUser)
+                    throw AuthError.unknown(message: "\(profileError.localizedDescription) The new login could not be removed. Sign in with this email to finish signup.")
+                }
+                currentUser = nil
+                needsProfileSetup = false
+                needsEmailSignUpCompletion = false
+                needsEmailVerification = false
+                isAuthenticated = false
+                isInitialized = true
+            } else {
+                // An account from an earlier incomplete signup is not ours to
+                // delete. Let its owner retry the same single-page form.
+                prepareMissingProfile(for: firebaseUser)
+            }
+            throw profileError
+        }
+    }
+
+    private func prepareMissingProfile(for firebaseUser: FirebaseAuth.User) {
+        guard auth.currentUser?.uid == firebaseUser.uid else { return }
+        let isSocial = firebaseUser.providerData.contains {
+            $0.providerID == "apple.com" || $0.providerID == "google.com"
+        }
+        currentUser = User(username: "", email: firebaseUser.email ?? "", displayName: firebaseUser.displayName ?? "")
+        currentUser?.id = firebaseUser.uid
+        needsEmailVerification = Self.requiresEmailVerification(for: firebaseUser)
+        needsProfileSetup = isSocial
+        needsEmailSignUpCompletion = !isSocial
+        isAuthenticated = isSocial
+        isInitialized = true
+    }
     
     func signIn(email: String, password: String) async throws {
         do {
             let result = try await auth.signIn(withEmail: email, password: password)
             needsEmailVerification = Self.requiresEmailVerification(for: result.user)
             
-            // Ensure user data is fetched before marking as authenticated
-            try await fetchUserData(userId: result.user.uid)
+            do {
+                try await fetchUserData(userId: result.user.uid)
+            } catch AuthError.userDataNotFound {
+                prepareMissingProfile(for: result.user)
+                return
+            }
             
-            // Double check that the user data was properly loaded
             guard currentUser != nil else {
                 throw AuthError.userDataNotFound
             }
@@ -271,6 +380,9 @@ class AuthManager: ObservableObject {
             // Clear user data first
             currentUser = nil
             isAuthenticated = false
+            needsProfileSetup = false
+            needsEmailSignUpCompletion = false
+            needsEmailVerification = false
             UserDefaults.standard.removeObject(forKey: "lastSignedInUser")
             
             // Sign out from Firebase
@@ -294,7 +406,6 @@ class AuthManager: ObservableObject {
             let documentSnapshot = try await db.collection("users").document(userId).getDocument()
             guard let data = documentSnapshot.data() else {
                 print("❌ No user data found for userId: \(userId)")
-                needsProfileSetup = true
                 throw AuthError.userDataNotFound
             }
             print("👤 Successfully retrieved user data from Firestore")
@@ -308,7 +419,21 @@ class AuthManager: ObservableObject {
             currentUser = user
             currentUser?.currentlyPlaying = await loadNowPlaying(for: user)
             needsProfileSetup = false
+            needsEmailSignUpCompletion = false
             await migratePrivateAccountData(userId: userId, publicData: data)
+            let card = Self.publicProfile(from: data) as NSDictionary
+            if lastSyncedPublicProfile?.userId != userId || lastSyncedPublicProfile?.card != card {
+                lastSyncedPublicProfile = (userId, card)
+                // Creates the card for older accounts and keeps its counts current.
+                Task {
+                    do {
+                        try await writeProfile(fields: [:], userId: userId)
+                    } catch {
+                        lastSyncedPublicProfile = nil
+                        print("Failed to sync public profile: \(error)")
+                    }
+                }
+            }
             
             print("👤 Successfully decoded user data:")
             print("👤 - User ID: \(currentUser?.id ?? "nil")")
@@ -327,42 +452,6 @@ class AuthManager: ObservableObject {
     
     // MARK: - Profile Management
     
-    func updateUserData(displayName: String, username: String, bio: String?, profileImageUrl: String?) async throws {
-        guard let userId = auth.currentUser?.uid else {
-            throw AuthError.userDataNotFound
-        }
-        
-        // Check if the new username is available (if it's different from current)
-        if let currentUser = currentUser, username != currentUser.username {
-            let snapshot = try await db.collection("users")
-                .whereField("username", isEqualTo: username)
-                .getDocuments()
-            
-            guard snapshot.documents.isEmpty else {
-                throw AuthError.usernameAlreadyExists
-            }
-        }
-        
-        // Update the user document
-        var updateData: [String: Any] = [
-            "displayName": displayName,
-            "username": username
-        ]
-        
-        if let bio = bio {
-            updateData["bio"] = bio
-        }
-        
-        if let profileImageUrl = profileImageUrl {
-            updateData["profileImageUrl"] = profileImageUrl
-        }
-        
-        try await db.collection("users").document(userId).updateData(updateData)
-        
-        // Fetch updated user data
-        try await fetchUserData(userId: userId)
-    }
-    
     func updateUserProfile(fields: [String: Any]) async throws {
         guard let userId = Auth.auth().currentUser?.uid else {
             print("❌ No authenticated user found when trying to update profile")
@@ -373,7 +462,7 @@ class AuthManager: ObservableObject {
         print("👤 Fields to update: \(fields)")
         
         do {
-            try await db.collection("users").document(userId).updateData(fields)
+            try await writeProfile(fields: fields, userId: userId)
             print("👤 Successfully updated user profile in Firestore")
             
             // Fetch the updated user data
@@ -386,6 +475,63 @@ class AuthManager: ObservableObject {
             print("❌ Error updating user profile: \(error)")
             throw error
         }
+    }
+    
+    /// Updates the full profile and its public card together, so the card never
+    /// shows more than the current privacy tier allows. Empty fields just
+    /// create or refresh the card.
+    private func writeProfile(fields: [String: Any], userId: String) async throws {
+        let userRef = db.collection("users").document(userId)
+        let cardRef = publicProfileDocument(for: userId)
+        
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let snapshot = try transaction.getDocument(userRef)
+                guard var profile = snapshot.data() else { throw AuthError.userDataNotFound }
+                for (key, value) in fields {
+                    profile[key] = value is FieldValue ? nil : value
+                }
+                
+                let card = Self.publicProfile(from: profile)
+                var updates = fields
+                // Older profiles may have no tier or a retired one.
+                if profile["listeningPrivacy"] as? String != card["listeningPrivacy"] as? String {
+                    updates["listeningPrivacy"] = card["listeningPrivacy"]
+                }
+                if !updates.isEmpty {
+                    transaction.updateData(updates, forDocument: userRef)
+                }
+                transaction.setData(card, forDocument: cardRef)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+    }
+    
+    private func publicProfileDocument(for userId: String) -> DocumentReference {
+        db.collection("publicProfiles").document(userId)
+    }
+    
+    /// The part of a profile anyone signed in can see.
+    nonisolated private static func publicProfile(from profile: [String: Any]) -> [String: Any] {
+        let username = profile["username"] as? String ?? ""
+        let privacy = User.ListeningPrivacy(storedValue: profile["listeningPrivacy"] as? String)
+        var card: [String: Any] = [
+            "username": username,
+            "usernameLower": username.lowercased(),
+            "displayName": profile["displayName"] as? String ?? username,
+            "listeningPrivacy": privacy.rawValue,
+            "postsCount": (profile["posts"] as? [Any])?.count ?? 0,
+            "followersCount": (profile["followers"] as? [Any])?.count ?? 0,
+            "followingCount": (profile["following"] as? [Any])?.count ?? 0
+        ]
+        card["profileImageUrl"] = profile["profileImageUrl"] as? String
+        card["socialMediaLinks"] = profile["socialMediaLinks"] as? [String: String]
+        if privacy != .private_ {
+            card["bio"] = profile["bio"] as? String
+        }
+        return card
     }
     
     func saveProfile(
@@ -438,18 +584,10 @@ class AuthManager: ObservableObject {
         var fields: [String: Any] = ["listeningPrivacy": privacy.rawValue]
         fields["currentlyPlaying"] = FieldValue.delete()
         try await updateUserProfile(fields: fields)
-        if privacy == .private_ {
-            await updateCurrentlyPlaying(nil)
-        }
     }
     
     func updateCurrentlyPlaying(_ song: Song?) async {
         guard let userId = auth.currentUser?.uid else { return }
-        guard currentUser?.sharesListening != false else {
-            try? await nowPlayingDocument(for: userId).delete()
-            currentUser?.currentlyPlaying = nil
-            return
-        }
 
         do {
             if let song {
@@ -473,7 +611,7 @@ class AuthManager: ObservableObject {
         )
     }
     
-    static let usernameRequirementMessage = "Username must be 3-20 characters and use only letters, numbers, periods, or underscores."
+    static let usernameRequirementMessage = "Username must be 3-20 characters and use only letters, numbers, periods, or underscores. It cannot start or end with a period or contain consecutive periods."
     
     static func isValidUsername(_ username: String) -> Bool {
         let pattern = "^[A-Za-z0-9._]{3,20}$"
@@ -492,28 +630,11 @@ class AuthManager: ObservableObject {
             throw AuthError.usernameAlreadyExists
         }
         
-        async let exactSnapshot = db.collection("users")
-            .whereField("username", isEqualTo: username)
-            .getDocuments()
-        async let lowerSnapshot = db.collection("users")
+        let snapshot = try await db.collection("publicProfiles")
             .whereField("usernameLower", isEqualTo: lowered)
             .getDocuments()
-        
         let currentUserId = auth.currentUser?.uid
-        let taken = try await (exactSnapshot.documents + lowerSnapshot.documents).contains {
-            $0.documentID != currentUserId
-        }
-        guard !taken else {
-            throw AuthError.usernameAlreadyExists
-        }
-        
-        // Existing accounts may not have usernameLower yet. Check a lowercase
-        // exact match against the stored username as well.
-        let legacyLowerSnapshot = try await db.collection("users")
-            .whereField("username", isEqualTo: lowered)
-            .getDocuments()
-        let legacyTaken = legacyLowerSnapshot.documents.contains { $0.documentID != currentUserId }
-        guard !legacyTaken else {
+        guard !snapshot.documents.contains(where: { $0.documentID != currentUserId }) else {
             throw AuthError.usernameAlreadyExists
         }
     }
@@ -525,24 +646,18 @@ class AuthManager: ObservableObject {
         guard !trimmed.isEmpty else { return [] }
         
         let lowered = trimmed.lowercased()
-        async let usernameSnapshot = db.collection("users")
-            .whereField("username", isGreaterThanOrEqualTo: trimmed)
-            .whereField("username", isLessThan: trimmed + "\u{f8ff}")
-            .limit(to: 20)
-            .getDocuments()
-        async let usernameLowerSnapshot = db.collection("users")
+        async let usernameLowerSnapshot = db.collection("publicProfiles")
             .whereField("usernameLower", isGreaterThanOrEqualTo: lowered)
             .whereField("usernameLower", isLessThan: lowered + "\u{f8ff}")
             .limit(to: 20)
             .getDocuments()
-        async let displayNameSnapshot = db.collection("users")
+        async let displayNameSnapshot = db.collection("publicProfiles")
             .whereField("displayName", isGreaterThanOrEqualTo: trimmed)
             .whereField("displayName", isLessThan: trimmed + "\u{f8ff}")
             .limit(to: 20)
             .getDocuments()
         
-        let documents = try await usernameSnapshot.documents
-            + usernameLowerSnapshot.documents
+        let documents = try await usernameLowerSnapshot.documents
             + displayNameSnapshot.documents
         var seenIds = Set<String>()
         var users: [User] = []
@@ -559,9 +674,17 @@ class AuthManager: ObservableObject {
             .sorted { $0.username.localizedCaseInsensitiveCompare($1.username) == .orderedAscending }
     }
     
+    /// Returns the full profile when the viewer is allowed to read it, otherwise
+    /// just the public card with empty lists and links.
     func fetchUserProfile(userId: String) async throws -> User {
-        let documentSnapshot = try await db.collection("users").document(userId).getDocument()
-        guard let data = documentSnapshot.data() else {
+        let snapshot: DocumentSnapshot
+        do {
+            snapshot = try await db.collection("users").document(userId).getDocument()
+        } catch let error as NSError where error.domain == FirestoreErrorDomain
+            && error.code == FirestoreErrorCode.permissionDenied.rawValue {
+            snapshot = try await publicProfileDocument(for: userId).getDocument()
+        }
+        guard let data = snapshot.data() else {
             throw AuthError.userDataNotFound
         }
         var user = try Firestore.Decoder().decode(User.self, from: data)
@@ -571,29 +694,26 @@ class AuthManager: ObservableObject {
     }
     
     func fetchUserProfile(username: String) async throws -> User {
-        let snapshot = try await db.collection("users")
+        let snapshot = try await db.collection("publicProfiles")
             .whereField("usernameLower", isEqualTo: username.lowercased())
             .limit(to: 1)
             .getDocuments()
-
-        let document: QueryDocumentSnapshot
-        if let match = snapshot.documents.first {
-            document = match
-        } else {
-            let fallback = try await db.collection("users")
-                .whereField("username", isEqualTo: username)
-                .limit(to: 1)
-                .getDocuments()
-            guard let fallbackDocument = fallback.documents.first else {
-                throw AuthError.userDataNotFound
-            }
-            document = fallbackDocument
+        guard let document = snapshot.documents.first else {
+            throw AuthError.userDataNotFound
         }
-
-        var user = try document.data(as: User.self)
-        user.id = document.documentID
-        user.currentlyPlaying = await loadNowPlaying(for: user)
-        return user
+        return try await fetchUserProfile(userId: document.documentID)
+    }
+    
+    /// Loads the people in a followers or following list, skipping deleted accounts.
+    func fetchUserProfiles(userIds: [String]) async -> [User] {
+        var users: [User] = []
+        for userId in userIds {
+            guard !Task.isCancelled else { break }
+            if let user = try? await fetchUserProfile(userId: userId) {
+                users.append(user)
+            }
+        }
+        return users.sorted { $0.username.localizedCaseInsensitiveCompare($1.username) == .orderedAscending }
     }
     
     func hasSentFriendRequest(to userId: String) async throws -> Bool {
@@ -799,7 +919,6 @@ class AuthManager: ObservableObject {
         }
         
         let currentProfile = try await fetchUserProfile(userId: currentUserId)
-        let otherProfile = try await fetchUserProfile(userId: userId)
         
         let batch = db.batch()
         for requestDoc in requestSnapshot.documents {
@@ -809,13 +928,25 @@ class AuthManager: ObservableObject {
         if let update = friendGraphUpdate(adding: userId, to: currentProfile) {
             batch.updateData(update, forDocument: db.collection("users").document(currentUserId))
         }
-        if let update = friendGraphUpdate(adding: currentUserId, to: otherProfile) {
-            batch.updateData(update, forDocument: db.collection("users").document(userId))
-        }
+        // Their lists aren't readable until the friendship exists.
+        batch.updateData([
+            "following": FieldValue.arrayUnion([currentUserId]),
+            "followers": FieldValue.arrayUnion([currentUserId])
+        ], forDocument: db.collection("users").document(userId))
         
         try await batch.commit()
+        await adjustPublicCounts(for: userId, by: 1)
         try await fetchUserData(userId: currentUserId)
         await refreshFriendIds()
+    }
+    
+    /// Updates the counts on a friend's public card. The rules reject this when the
+    /// card has no counts or they'd be wrong; the friend's own app then fixes them.
+    private func adjustPublicCounts(for userId: String, by amount: Int64) async {
+        try? await publicProfileDocument(for: userId).updateData([
+            "followersCount": FieldValue.increment(amount),
+            "followingCount": FieldValue.increment(amount)
+        ])
     }
     
     /// Ensures the current user's friendship links are mutual for all known friends.
@@ -907,27 +1038,22 @@ class AuthManager: ObservableObject {
         
         let requestDocuments = try await friendRequestDocuments(between: currentUserId, and: userId)
         let currentProfile = try await fetchUserProfile(userId: currentUserId)
-        let otherProfile = try await fetchUserProfile(userId: userId)
         
         let batch = db.batch()
-        var hasWrites = false
         if let update = friendGraphUpdate(removing: userId, from: currentProfile) {
             batch.updateData(update, forDocument: db.collection("users").document(currentUserId))
-            hasWrites = true
         }
-        if let update = friendGraphUpdate(removing: currentUserId, from: otherProfile) {
-            batch.updateData(update, forDocument: db.collection("users").document(userId))
-            hasWrites = true
-        }
+        batch.updateData([
+            "following": FieldValue.arrayRemove([currentUserId]),
+            "followers": FieldValue.arrayRemove([currentUserId])
+        ], forDocument: db.collection("users").document(userId))
         
         for document in requestDocuments {
             batch.deleteDocument(document.reference)
-            hasWrites = true
         }
         
-        if hasWrites {
-            try await batch.commit()
-        }
+        try await batch.commit()
+        await adjustPublicCounts(for: userId, by: -1)
         try await fetchUserData(userId: currentUserId)
         await refreshFriendIds()
     }
@@ -1027,9 +1153,14 @@ class AuthManager: ObservableObject {
         )
     }
     
-    func completeProfileSetup(username: String, displayName: String) async throws {
+    func completeProfileSetup(username: String, displayName: String, profileImageUrl: String? = nil) async throws {
         guard let firebaseUser = auth.currentUser else {
             throw AuthError.userNotFound
+        }
+        guard firebaseUser.providerData.contains(where: {
+            $0.providerID == "apple.com" || $0.providerID == "google.com"
+        }) else {
+            throw AuthError.unknown(message: "Please complete email signup on the Create Account form.")
         }
         
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1042,11 +1173,12 @@ class AuthManager: ObservableObject {
         }
         
         try await ensureUsernameAvailable(trimmedUsername)
-        let user = User(
+        var user = User(
             username: trimmedUsername,
             email: firebaseUser.email ?? "",
             displayName: trimmedDisplayName
         )
+        user.profileImageUrl = profileImageUrl
         try await createUserProfile(user, userId: firebaseUser.uid, email: firebaseUser.email ?? "")
         try await fetchUserData(userId: firebaseUser.uid)
         needsProfileSetup = false
@@ -1063,6 +1195,7 @@ class AuthManager: ObservableObject {
             isAuthenticated = true
         } catch AuthError.userDataNotFound {
             needsProfileSetup = true
+            needsEmailSignUpCompletion = false
             isAuthenticated = true
             currentUser = User(username: "", email: email, displayName: displayName)
             currentUser?.id = userId
@@ -1074,6 +1207,8 @@ class AuthManager: ObservableObject {
         let userRef = db.collection("users").document(userId)
         let usernameRef = db.collection("usernames").document(usernameLower)
         let privateRef = userRef.collection("private").document("account")
+        let cardRef = publicProfileDocument(for: userId)
+        let card = Self.publicProfile(from: try Firestore.Encoder().encode(user))
         
         try await db.runTransaction { transaction, errorPointer in
             let usernameSnapshot: DocumentSnapshot
@@ -1099,6 +1234,7 @@ class AuthManager: ObservableObject {
                 errorPointer?.pointee = error
                 return nil
             }
+            transaction.setData(card, forDocument: cardRef)
             transaction.setData([
                 "uid": userId,
                 "usernameLower": usernameLower
@@ -1147,7 +1283,7 @@ class AuthManager: ObservableObject {
     }
     
     private func loadNowPlaying(for user: User) async -> Song? {
-        guard let userId = user.id, canViewListening(of: user) else { return nil }
+        guard let userId = user.id else { return nil }
         do {
             let snapshot = try await nowPlayingDocument(for: userId).getDocument()
             guard let data = snapshot.data() else { return user.currentlyPlaying }
@@ -1169,7 +1305,7 @@ class AuthManager: ObservableObject {
             title: title,
             artist: artist,
             albumTitle: data["albumTitle"] as? String ?? "",
-            artworkURL: nil,
+            artworkURL: ArtworkStore.restoreArtwork(songId: id, base64: data["artworkData"] as? String),
             playbackDate: playbackDate,
             duration: data["duration"] as? TimeInterval ?? 0
         )
@@ -1317,6 +1453,7 @@ class AuthManager: ObservableObject {
         // 3. Delete user document from Firestore
         let userRef = db.collection("users").document(userId)
         batch.deleteDocument(userRef)
+        batch.deleteDocument(publicProfileDocument(for: userId))
         
         // Commit the batch
         do {
@@ -1350,6 +1487,12 @@ class AuthManager: ObservableObject {
         try? await nowPlayingDocument(for: userId).delete()
         await deleteCollection(db.collection("users").document(userId).collection("playHistory"))
         await deleteCollection(db.collection("users").document(userId).collection("pinnedSongs"))
+        await deleteCollection(db.collection("users").document(userId).collection("discoveryEvents"))
+        if let shares = try? await db.collection("shareLinks").whereField("sharerUserId", isEqualTo: userId).getDocuments() {
+            for document in shares.documents {
+                try? await document.reference.delete()
+            }
+        }
         
         if let sent = try? await db.collection("friendRequests").whereField("fromUserId", isEqualTo: userId).getDocuments() {
             for document in sent.documents {
@@ -1443,6 +1586,8 @@ class AuthManager: ObservableObject {
             do {
                 try await fetchUserData(userId: user.uid)
                 await syncMutualFriendships()
+            } catch AuthError.userDataNotFound {
+                prepareMissingProfile(for: user)
             } catch {
                 print("Error initializing user data: \(error)")
             }

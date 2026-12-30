@@ -64,19 +64,9 @@ struct ProfileView: View {
                                             .font(.caption)
                                     }
                                     
-                                    VStack {
-                                        Text("\(authManager.currentUser?.followers.count ?? 0)")
-                                            .font(.headline)
-                                        Text("Followers")
-                                            .font(.caption)
-                                    }
+                                    UserListStat(title: "Followers", userIds: authManager.currentUser?.followers ?? [])
                                     
-                                    VStack {
-                                        Text("\(authManager.currentUser?.following.count ?? 0)")
-                                            .font(.headline)
-                                        Text("Following")
-                                            .font(.caption)
-                                    }
+                                    UserListStat(title: "Following", userIds: authManager.currentUser?.following ?? [])
                                 }
                             }
                         }
@@ -92,6 +82,13 @@ struct ProfileView: View {
                         
                         if let links = authManager.currentUser?.socialMediaLinks, !links.isEmpty {
                             socialLinksView(links)
+                        }
+                        
+                        if let discoveryCount = authManager.currentUser?.discoveryCount, discoveryCount > 0 {
+                            Text(discoveryCount == 1 ? "put you onto 1 song" : "put you onto \(discoveryCount) songs")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         
                         // Edit Profile Button
@@ -139,35 +136,10 @@ struct ProfileView: View {
                             .padding(.horizontal)
                     }
                     
-                    if !listeningHistoryManager.pinnedSongs.isEmpty {
-                        listeningSection(
-                            title: "Pinned",
-                            rows: listeningHistoryManager.pinnedSongs.map { song in
-                                ListeningRow(
-                                    id: song.id,
-                                    title: song.title,
-                                    artist: song.artist,
-                                    detail: formattedDuration(song.duration),
-                                    artworkURL: song.artworkURL
-                                )
-                            }
-                        )
-                    }
-                    
-                    if !listeningHistoryManager.recentPlays.isEmpty {
-                        listeningSection(
-                            title: "Recent Plays",
-                            rows: listeningHistoryManager.recentPlays.map { play in
-                                ListeningRow(
-                                    id: play.id,
-                                    title: play.title,
-                                    artist: play.artist,
-                                    detail: UserSongListItem.formatTimeAgo(play.timestamp),
-                                    artworkURL: artworkURL(for: play)
-                                )
-                            }
-                        )
-                    }
+                    ListeningHistorySections(
+                        pinnedSongs: listeningHistoryManager.pinnedSongs,
+                        recentPlays: listeningHistoryManager.recentPlays
+                    )
                     
                     Spacer()
                 }
@@ -238,83 +210,6 @@ struct ProfileView: View {
         }
     }
     
-    private struct ListeningRow: Identifiable {
-        let id: String
-        let title: String
-        let artist: String
-        let detail: String
-        let artworkURL: URL?
-    }
-    
-    @ViewBuilder
-    private func listeningSection(title: String, rows: [ListeningRow]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.headline)
-                .padding(.horizontal)
-            
-            ForEach(rows) { row in
-                HStack(spacing: 12) {
-                    artworkView(for: row.artworkURL)
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.title)
-                            .font(.body)
-                            .fontWeight(.medium)
-                            .lineLimit(1)
-                        Text(row.artist)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    
-                    Spacer(minLength: 8)
-                    
-                    if !row.detail.isEmpty {
-                        Text(row.detail)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-    }
-    
-    private func artworkURL(for play: PlayHistoryEntry) -> URL? {
-        if let artworkURL = play.artworkURL {
-            return artworkURL
-        }
-        if musicManager.currentSong?.id == play.songId {
-            return musicManager.currentSong?.artworkURL
-        }
-        return ArtworkStore.cachedURL(for: play.songId)
-    }
-    
-    @ViewBuilder
-    private func artworkView(for artworkURL: URL?) -> some View {
-        if let artworkURL,
-           let artworkData = try? Data(contentsOf: artworkURL),
-           let artwork = UIImage(data: artworkData) {
-            Image(uiImage: artwork)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: 36, height: 36)
-                .cornerRadius(4)
-        } else {
-            Image(systemName: "music.note")
-                .frame(width: 36, height: 36)
-                .background(Color.gray.opacity(0.2))
-                .cornerRadius(4)
-        }
-    }
-    
-    private func formattedDuration(_ duration: TimeInterval) -> String {
-        guard duration > 0 else { return "" }
-        return ElapsedPlaybackTimeView.format(duration)
-    }
-    
     @ViewBuilder
     private func socialLinksView(_ links: [String: String]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -335,4 +230,5 @@ struct ProfileView: View {
         .environmentObject(AuthManager())
         .environmentObject(MusicManager())
         .environmentObject(ListeningHistoryManager())
+        .environmentObject(DiscoveryManager())
 } 

@@ -12,8 +12,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private var currentUsername: String?
     private var currentProfileImageUrl: String?
     private var currentUserId: String?
-    private var friendIds: Set<String> = []
-    private var listeningPrivacy: User.ListeningPrivacy = .public_
+    private var listeningPrivacy: User.ListeningPrivacy = .private_
     private var hasStarted = false
     @Published private(set) var connectedPeers: [MCPeerID] = []
     
@@ -26,18 +25,6 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     
     // Current song to share
     private var currentSong: Song?
-    private var isSharingEnabled = true
-    
-    func setSharingEnabled(_ enabled: Bool) {
-        isSharingEnabled = enabled
-        if enabled {
-            if currentSong != nil {
-                sendSongUpdate()
-            }
-        } else {
-            sendSongClear()
-        }
-    }
     
     private var reconnectionTimer: Timer?
     private var isInBackground = false
@@ -52,6 +39,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private var peerLastSuccessfulSendTimes: [MCPeerID: Date] = [:]
     
     private let maxReconnectionAttempts = 3
+    private let disconnectedPeerTimeout: TimeInterval = 20
     private var reconnectionAttempts: [MCPeerID: Int] = [:]
     
     #if targetEnvironment(simulator)
@@ -149,16 +137,16 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         connectedPeers.removeAll()
     }
     
-    func updateIdentity(userId: String?, friendIds: Set<String>, privacy: User.ListeningPrivacy) {
+    func updateIdentity(userId: String?, privacy: User.ListeningPrivacy) {
         let shouldRestart = currentUserId != userId
             || listeningPrivacy != privacy
-            || self.friendIds != friendIds
         currentUserId = userId
-        self.friendIds = friendIds
         listeningPrivacy = privacy
-        setSharingEnabled(privacy != .private_)
         
-        if shouldRestart, hasStarted, !isInBackground {
+        guard shouldRestart else { return }
+        // Update or remove this user on devices that are already connected.
+        sendCurrentState()
+        if hasStarted, !isInBackground {
             restartDiscovery()
         }
     }
@@ -166,8 +154,10 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     private func startServices() {
         guard !isInBackground else { return }
         print("🚀 Starting nearby services...")
-        print("📡 Starting advertising as: \(myPeerId.displayName)")
-        serviceAdvertiser.startAdvertisingPeer()
+        if !isHidden {
+            print("📡 Starting advertising as: \(myPeerId.displayName)")
+            serviceAdvertiser.startAdvertisingPeer()
+        }
         
         print("🔍 Starting browsing for peers")
         serviceBrowser.startBrowsingForPeers()
@@ -187,21 +177,13 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         stopServicesKeepingSession()
         serviceAdvertiser = MCNearbyServiceAdvertiser(
             peer: myPeerId,
-            discoveryInfo: discoveryInfo(),
+            discoveryInfo: nil,
             serviceType: serviceType
         )
         serviceAdvertiser.delegate = self
         serviceBrowser = MCNearbyServiceBrowser(peer: myPeerId, serviceType: serviceType)
         serviceBrowser.delegate = self
         startServices()
-    }
-    
-    private func discoveryInfo() -> [String: String]? {
-        guard let currentUserId else { return nil }
-        return [
-            "uid": currentUserId,
-            "privacy": listeningPrivacy.rawValue
-        ]
     }
     
     private func startHeartbeat() {
@@ -271,23 +253,13 @@ class NearbyConnectionManager: NSObject, ObservableObject {
     func updateUserProfile(username: String?, profileImageUrl: String?) {
         currentUsername = username
         currentProfileImageUrl = profileImageUrl
-        
-        #if !targetEnvironment(simulator)
-        if currentSong != nil {
-            sendSongUpdate()
-        }
-        #endif
+        sendCurrentState()
     }
     
     func updateCurrentSong(_ song: Song?) {
         print("🎵 Updating current song: \(song?.title ?? "nil")")
         let previousSongId = currentSong?.id
         currentSong = song
-        
-        guard isSharingEnabled else {
-            sendSongClear()
-            return
-        }
         
         #if targetEnvironment(simulator)
         print("📱 Running in simulator - will receive songs but not send them")
@@ -300,7 +272,7 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         guard shouldRebroadcast else { return }
         
         print("📡 Broadcasting song update to \(connectedPeers.count) peers")
-        sendSongUpdate()
+        sendCurrentState()
         lastBroadcastTime = Date()
         #endif
     }
@@ -316,75 +288,64 @@ class NearbyConnectionManager: NSObject, ObservableObject {
         )
     }
     
-    private func sendSongUpdate() {
-        if currentSong == nil {
-            sendSongClear()
-            return
-        }
+    /// Private users never appear in Nearby, even to friends.
+    private var isHidden: Bool { listeningPrivacy == .private_ }
+    
+    /// Sends the current song, or presence when nothing is playing. Hidden users
+    /// send a clear, which removes any row already on the peer's screen.
+    private func sendCurrentState(to requestedPeers: [MCPeerID]? = nil) {
+        let peers = requestedPeers ?? session.connectedPeers
+        guard !peers.isEmpty else { return }
         
-        guard let broadcast = makeBroadcast(),
-              let songData = try? JSONEncoder().encode(broadcast) else {
-            print("❌ Failed to encode song broadcast")
-            return
-        }
-        
-        sendData(songData)
-    }
-    
-    private func sendSongClear() {
-        let payload = ["type": "songClear"] as [String: String]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        sendData(data)
-    }
-    
-    private func sendData(_ data: Data) {
-        for peer in session.connectedPeers where shouldShare(with: peer) {
-            do {
-                print("📤 Sending song update to peer: \(peer.displayName)")
-                try session.send(data, toPeers: [peer], with: .reliable)
-                updateLastSuccessfulSendTime(for: peer)
-                print("✅ Successfully sent song update to: \(peer.displayName)")
-            } catch {
-                print("❌ Failed to send song to \(peer.displayName): \(error)")
-                handleConnectionFailure()
-            }
+        let visibleData = isHidden
+            ? nil
+            : makeBroadcast().flatMap { try? JSONEncoder().encode($0) } ?? makePresenceData()
+        guard let data = visibleData
+                ?? (try? JSONSerialization.data(withJSONObject: ["type": "songClear"])) else { return }
+        for peer in peers {
+            send(data, to: peer)
         }
     }
     
-    private var peerUserIds: [String: String] = [:]
-    private var peerPrivacy: [String: User.ListeningPrivacy] = [:]
+    private func makePresenceData() -> Data? {
+        guard let currentUserId,
+              let currentUsername, !currentUsername.isEmpty else { return nil }
+        return try? JSONEncoder().encode(NearbyPresence(
+            userId: currentUserId,
+            username: currentUsername,
+            profileImageUrl: currentProfileImageUrl
+        ))
+    }
     
-    private func rememberPeer(_ peerID: MCPeerID, discoveryInfo: [String: String]?) {
-        if let uid = discoveryInfo?["uid"], !uid.isEmpty {
-            peerUserIds[peerID.displayName] = uid
-        }
-        if let privacy = discoveryInfo?["privacy"] {
-            peerPrivacy[peerID.displayName] = User.ListeningPrivacy(rawValue: privacy) ?? .public_
+    private func send(_ data: Data, to peer: MCPeerID) {
+        do {
+            try session.send(data, toPeers: [peer], with: .reliable)
+            updateLastSuccessfulSendTime(for: peer)
+            print("✅ Sent nearby update to: \(peer.displayName)")
+        } catch {
+            print("❌ Failed to send nearby update to \(peer.displayName): \(error)")
+            handleConnectionFailure()
         }
     }
     
-    private func shouldConnect(to peerID: MCPeerID, discoveryInfo: [String: String]?) -> Bool {
-        rememberPeer(peerID, discoveryInfo: discoveryInfo)
-        
-        let peerUid = discoveryInfo?["uid"] ?? peerUserIds[peerID.displayName]
-        let remotePrivacy = User.ListeningPrivacy(rawValue: discoveryInfo?["privacy"] ?? "") ?? peerPrivacy[peerID.displayName] ?? .public_
-        
-        if remotePrivacy == .private_ {
-            return false
+    /// Peers get a new random ID each launch, so an earlier launch's row for the
+    /// same account is replaced instead of shown twice.
+    private func showNearbyUser(_ update: NearbyListeningUpdate, for peerID: MCPeerID) {
+        var users = nearbyUsers
+        if let userId = update.userId {
+            users = users.filter { $0.value.userId != userId }
         }
-        if listeningPrivacy == .friendsOnly || remotePrivacy == .friendsOnly {
-            guard let peerUid else { return false }
-            return friendIds.contains(peerUid)
-        }
-        return true
+        users[peerID.displayName] = update
+        nearbyUsers = users
     }
     
-    private func shouldShare(with peer: MCPeerID) -> Bool {
-        guard isSharingEnabled else { return false }
-        return shouldConnect(to: peer, discoveryInfo: [
-            "uid": peerUserIds[peer.displayName] ?? "",
-            "privacy": peerPrivacy[peer.displayName]?.rawValue ?? User.ListeningPrivacy.public_.rawValue
-        ])
+    /// Removes a disconnected peer's row unless it reconnects in time.
+    private func removePeerIfStillDisconnected(_ peerID: MCPeerID) async {
+        try? await Task.sleep(for: .seconds(disconnectedPeerTimeout))
+        guard !session.connectedPeers.contains(peerID) else { return }
+        connectedPeers.removeAll { $0 == peerID }
+        nearbyUsers.removeValue(forKey: peerID.displayName)
+        peerLastSuccessfulSendTimes.removeValue(forKey: peerID)
     }
     
     private func resetReconnectionAttempts(for peer: MCPeerID) {
@@ -461,13 +422,7 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     print("✅ Successfully connected to peer: \(peerID.displayName)")
                     resetReconnectionAttempts(for: peerID)
                     
-                    // Only send current song if we're not in simulator
-                    #if !targetEnvironment(simulator)
-                    if let songData = try? JSONEncoder().encode(makeBroadcast()) {
-                        print("📤 Sending current song to newly connected peer")
-                        try? session.send(songData, toPeers: [peerID], with: .reliable)
-                    }
-                    #endif
+                    sendCurrentState(to: [peerID])
                 }
             case .notConnected:
                 print("⚠️ Peer disconnected: \(peerID.displayName)")
@@ -476,6 +431,9 @@ extension NearbyConnectionManager: MCSessionDelegate {
                 }
                 Task {
                     await attemptReconnectionWithPeer(peerID)
+                }
+                Task {
+                    await removePeerIfStillDisconnected(peerID)
                 }
             case .connecting:
                 print("🔄 Establishing connection with peer: \(peerID.displayName)")
@@ -505,34 +463,36 @@ extension NearbyConnectionManager: MCSessionDelegate {
                     return
                 }
                 
-                if let broadcast = try? JSONDecoder().decode(NearbySongBroadcast.self, from: data) {
+                if let presence = try? JSONDecoder().decode(NearbyPresence.self, from: data),
+                   presence.type == NearbyPresence.messageType {
+                    print("👋 \(presence.username) is nearby")
+                    showNearbyUser(NearbyListeningUpdate(
+                        userId: presence.userId,
+                        username: presence.username,
+                        profileImageUrl: presence.profileImageUrl,
+                        song: nil
+                    ), for: peerID)
+                } else if let broadcast = try? JSONDecoder().decode(NearbySongBroadcast.self, from: data) {
                     print("🎵 Received song update from \(broadcast.username): \(broadcast.song.title)")
-                    if let userId = broadcast.userId {
-                        peerUserIds[peerID.displayName] = userId
-                    }
-                    if shouldDisplayNearbyUser(userId: broadcast.userId) {
-                        nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
-                            userId: broadcast.userId,
-                            username: broadcast.username,
-                            profileImageUrl: broadcast.profileImageUrl,
-                            song: broadcast.song
-                        )
-                    } else {
-                        nearbyUsers.removeValue(forKey: peerID.displayName)
-                    }
+                    showNearbyUser(NearbyListeningUpdate(
+                        userId: broadcast.userId,
+                        username: broadcast.username,
+                        profileImageUrl: broadcast.profileImageUrl,
+                        song: broadcast.song
+                    ), for: peerID)
                 } else {
                     let song = try JSONDecoder().decode(Song.self, from: data)
                     print("🎵 Received legacy song update from \(peerID.displayName): \(song.title)")
-                    nearbyUsers[peerID.displayName] = NearbyListeningUpdate(
+                    showNearbyUser(NearbyListeningUpdate(
                         userId: nil,
                         username: peerID.displayName,
                         profileImageUrl: nil,
                         song: song
-                    )
+                    ), for: peerID)
                 }
                 updateLastSuccessfulSendTime(for: peerID)
                 print("📊 Current nearby users count: \(nearbyUsers.count)")
-                print("🎵 Current nearby songs: \(nearbyUsers.map { "\($0.key): \($0.value.song.title)" }.joined(separator: ", "))")
+                print("🎵 Current nearby songs: \(nearbyUsers.map { "\($0.key): \($0.value.song?.title ?? "no song")" }.joined(separator: ", "))")
             } catch {
                 print("❌ Error processing data from \(peerID.displayName): \(error)")
                 if let str = String(data: data, encoding: .utf8) {
@@ -551,10 +511,8 @@ extension NearbyConnectionManager: MCSessionDelegate {
 extension NearbyConnectionManager: MCNearbyServiceAdvertiserDelegate {
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peerID: MCPeerID, withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
         print("📨 Received invitation from peer: \(peerID.displayName)")
-        let info = context.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
-        let accepted = shouldConnect(to: peerID, discoveryInfo: info)
-        invitationHandler(accepted, accepted ? session : nil)
-        print(accepted ? "✅ Accepted invitation from: \(peerID.displayName)" : "🚫 Rejected invitation from: \(peerID.displayName)")
+        invitationHandler(true, session)
+        print("✅ Accepted invitation from: \(peerID.displayName)")
     }
     
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
@@ -566,21 +524,12 @@ extension NearbyConnectionManager: MCNearbyServiceAdvertiserDelegate {
 extension NearbyConnectionManager: MCNearbyServiceBrowserDelegate {
     func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String : String]?) {
         print("✨ Found peer: \(peerID.displayName)")
-        guard shouldConnect(to: peerID, discoveryInfo: info) else { return }
         // Only the peer with the lexicographically smaller name invites, so both
-        // devices do not invite each other at the same time.
-        guard myPeerId.displayName < peerID.displayName else { return }
+        // devices do not invite each other at the same time. Hidden users aren't
+        // advertised, so nobody can invite them and they always invite.
+        guard isHidden || myPeerId.displayName < peerID.displayName else { return }
         print("📨 Sending invitation to peer: \(peerID.displayName)")
-        let context = try? JSONEncoder().encode(discoveryInfo() ?? [:])
-        browser.invitePeer(peerID, to: session, withContext: context, timeout: 10)
-    }
-    
-    private func shouldDisplayNearbyUser(userId: String?) -> Bool {
-        if listeningPrivacy == .friendsOnly {
-            guard let userId else { return false }
-            return friendIds.contains(userId)
-        }
-        return true
+        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
     }
     
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {

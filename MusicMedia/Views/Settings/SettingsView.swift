@@ -17,7 +17,7 @@ struct SettingsView: View {
     
     private var listeningPrivacy: Binding<User.ListeningPrivacy> {
         Binding(
-            get: { authManager.currentUser?.listeningPrivacy ?? .public_ },
+            get: { authManager.currentUser?.listeningPrivacy ?? .discoverable },
             set: { privacy in
                 Task { await updateListeningPrivacy(privacy) }
             }
@@ -49,16 +49,12 @@ struct SettingsView: View {
                 }
                 
                 Section {
-                    Picker("Who can see what you play", selection: listeningPrivacy) {
-                        Text("Everyone").tag(User.ListeningPrivacy.public_)
-                        Text("Friends").tag(User.ListeningPrivacy.friendsOnly)
-                        Text("Nobody").tag(User.ListeningPrivacy.private_)
-                    }
-                    .disabled(isUpdatingPrivacy)
+                    ProfilePrivacyPicker(selection: listeningPrivacy)
+                        .disabled(isUpdatingPrivacy)
                 } header: {
-                    Text("Privacy")
+                    Text("Profile Privacy")
                 } footer: {
-                    Text("This controls whether friends, nearby listeners, or nobody can see your current song.")
+                    Text("This controls who can see your profile, what you're playing, and your recent plays. Private hides you from Nearby, and non-friends who search for you see your photo, username, social links, counts, and what you're playing. Discoverable also shows your bio and puts you in Nearby. Only friends see the rest.")
                 }
                 
                 Section {
@@ -206,14 +202,8 @@ struct SettingsView: View {
             try await authManager.setListeningPrivacy(privacy)
             musicManager.nearbyManager.updateIdentity(
                 userId: authManager.currentUser?.id,
-                friendIds: authManager.friendIds,
                 privacy: privacy
             )
-            if privacy == .private_ {
-                await authManager.updateCurrentlyPlaying(nil)
-            } else if let song = musicManager.socialCurrentlyPlaying {
-                await authManager.updateCurrentlyPlaying(song)
-            }
         } catch {
             errorMessage = error.localizedDescription
             showError = true

@@ -132,32 +132,34 @@ The current play history and pin features should keep using system-player now pl
 
 ## Discovery Counter / Put You Onto
 
-Status: bookmarked for later. Design only. Do not implement share links, MusicKit library saves, or discovery counters until this work is explicitly started.
+Status: implementation started. Discovery is ambient: seeing someone else's currently playing song on Nearby or Friends is enough. A share button and `musicmedia://s/{shareId}` links remain optional extras. Universal links on `musicmedia.app` are still later work.
 
 ### Concept
 
-Every song row in MusicMedia gets a share button. Sharing creates a link that includes the sharer's user ID and the song identity. If someone else opens that link and explicitly saves the song to their Apple Music library through MusicKit, MusicMedia logs a discovery event attributing that save to the original sharer.
+When a user sees another person's currently playing song on Nearby or Friends, they can tap that song row and save it to their Apple Music library. That tap-and-save credits the original streamer. A manual share link is not required.
 
-The sharer's profile shows a running total, framed as:
+The streamer's profile shows a running total, framed as:
 
 > put you onto 12 songs
 
-The point is credit for taste, not link traffic. Opening a link does not count. Only a confirmed library save counts.
+The point is credit for taste, not link traffic. Opening a profile, viewing a row, or opening a share link does not count. Only a confirmed library save counts.
 
-### Share flow
+### Ambient discovery flow
 
-1. User taps Share on a song row: currently playing, nearby, friends, recent plays, pinned, or later imported songs.
-2. MusicMedia creates a share record and a link such as `https://musicmedia.app/s/{shareId}` or a custom URL scheme for the app.
-3. The link payload includes:
-   - share ID
-   - sharer user ID
-   - song ID, title, artist, and album title
-4. Recipient opens the link in MusicMedia.
-5. The app shows the song and a Save to Apple Music action.
-6. After MusicKit authorization, the app adds the song to the recipient's library.
-7. Only after that save succeeds does the app write a discovery event, increment the sharer's discovery count, and create an Activity item for the sharer.
+1. A nearby listener or friend sees another user's currently playing song row.
+2. They tap that song row.
+3. MusicMedia shows the song and a Save to Apple Music action, naming the streamer.
+4. After MusicKit authorization, the app adds the song to the listener's library.
+5. Only after that save succeeds does the app write a discovery event crediting the streamer, increment their discovery count, and create an Activity item.
 
-If the recipient is not signed in, send them through sign-in first, then return to the shared song. If they are the original sharer, do not count a self-save.
+The optional share button can still create a link. Opening that link uses the same save-and-credit flow. If the listener is the original streamer, do not count a self-save.
+
+### Optional share flow
+
+1. User taps Share on a song row.
+2. MusicMedia creates a share record and a `musicmedia://s/{shareId}` link.
+3. Recipient opens the link and can save the song through the same MusicKit flow.
+4. Credit still requires a confirmed library save.
 
 ### Data model
 
@@ -184,7 +186,8 @@ Keep this off the public user document except for the cached total.
 - `title`
 - `artist`
 - `savedAt`
-- `source` = `shareLinkSave`
+- `source` = `shareLinkSave`, `nearbySave`, or `friendSave`
+- `shareId` may be empty for ambient Nearby or Friends saves
 
 `users/{sharerUserId}`
 
@@ -198,7 +201,7 @@ Suggested event ID: `{recipientUserId}_{songId}` so duplicate saves cannot creat
 
 This depends on the same paid Apple Developer / MusicKit setup described above.
 
-1. Recipient opens the share link.
+1. Recipient taps a Nearby or Friends song row, or opens an optional share link.
 2. App resolves the song, using the stored song ID or a MusicKit catalog lookup if needed.
 3. App requests MusicKit authorization if it is not already granted.
 4. App calls the MusicKit library-add API for that song. This is a future API use, not current system-player access.
@@ -208,9 +211,10 @@ This depends on the same paid Apple Developer / MusicKit setup described above.
 
 Do not infer a save from:
 
-- opening the link
+- opening a share link
+- tapping a song row without saving
 - playing a preview
-- viewing the sharer's profile
+- viewing the streamer's profile
 - the song appearing in recently played
 
 ### Privacy

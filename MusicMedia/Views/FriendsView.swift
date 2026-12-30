@@ -9,6 +9,7 @@ struct FriendsView: View {
     @State private var friendPendingRemoval: User?
     @State private var errorMessage: String?
     @State private var showError = false
+    @State private var saveTarget: SharedSongPresentation?
     
     var body: some View {
         NavigationStack {
@@ -28,15 +29,7 @@ struct FriendsView: View {
                     .listRowBackground(Color.clear)
                 } else {
                     ForEach(friends) { friend in
-                        NavigationLink {
-                            UserProfileView(
-                                user: friend,
-                                currentlyPlaying: friend.sharesListening ? friend.currentlyPlaying : nil
-                            )
-                        } label: {
-                            friendRow(for: friend)
-                        }
-                        .buttonStyle(.plain)
+                        friendRow(for: friend)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 friendPendingRemoval = friend
@@ -48,14 +41,20 @@ struct FriendsView: View {
                 }
             }
             .listStyle(.plain)
-            .scrollUpLargeTitle("Friends")
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Friends")
+                        .font(.title3)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(action: { showingAddFriend = true }) {
                         Image(systemName: "person.badge.plus")
                     }
                 }
             }
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable {
                 await loadData()
             }
@@ -101,37 +100,80 @@ struct FriendsView: View {
         }) {
             AddFriendView()
         }
+        .sheet(item: $saveTarget) { presentation in
+            SharedSongView(presentation: presentation)
+        }
     }
     
     @ViewBuilder
     private func friendRow(for friend: User) -> some View {
         HStack(spacing: 12) {
-            ProfileAvatarView(profileImageUrl: friend.profileImageUrl, size: 44)
+            NavigationLink {
+                UserProfileView(
+                    user: friend,
+                    currentlyPlaying: friend.currentlyPlaying
+                )
+            } label: {
+                ProfileAvatarView(profileImageUrl: friend.profileImageUrl, size: 44)
+            }
+            .buttonStyle(.plain)
             
             VStack(alignment: .leading, spacing: 2) {
-                Text(friend.displayName)
-                    .font(.body)
-                Text(friend.username)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                if friend.sharesListening, let song = friend.currentlyPlaying {
-                    HStack(spacing: 4) {
-                        Text("\(song.title) · \(song.artist)")
-                            .lineLimit(1)
-                        Text("·")
-                        ElapsedPlaybackTimeView(
-                            startTime: song.playbackDate,
-                            duration: song.duration,
-                            font: .caption,
-                            color: .accentColor
-                        )
+                NavigationLink {
+                    UserProfileView(
+                        user: friend,
+                        currentlyPlaying: friend.currentlyPlaying
+                    )
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(friend.displayName)
+                            .font(.body)
+                            .foregroundColor(.primary)
+                        Text(friend.username)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
-                    .font(.caption)
-                    .foregroundColor(.accentColor)
+                }
+                .buttonStyle(.plain)
+                
+                if let song = friend.currentlyPlaying {
+                    Button {
+                        guard let friendId = friend.id else { return }
+                        saveTarget = SharedSongPresentation(
+                            sharerUserId: friendId,
+                            sharerUsername: friend.username,
+                            song: song,
+                            source: "friendSave"
+                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(song.title) · \(song.artist)")
+                                .lineLimit(1)
+                            Text("·")
+                            ElapsedPlaybackTimeView(
+                                startTime: song.playbackDate,
+                                duration: song.duration,
+                                font: .caption,
+                                color: .accentColor
+                            )
+                        }
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             
             Spacer(minLength: 0)
+            
+            if let song = friend.currentlyPlaying {
+                SongShareButton(
+                    songId: song.id,
+                    title: song.title,
+                    artist: song.artist,
+                    albumTitle: song.albumTitle
+                )
+            }
             
             if let friendId = friend.id, processingFriendIds.contains(friendId) {
                 ProgressView()

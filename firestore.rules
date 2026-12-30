@@ -9,16 +9,6 @@ service cloud.firestore {
     return isSignedIn() && request.auth.uid == userId;
   }
 
-  function isFriendGraphFollowersUpdate(userId) {
-    return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followers'])
-      && (onlySelfAdded('followers') || onlySelfRemoved('followers'));
-  }
-
-  function isFriendGraphFollowingUpdate(userId) {
-    return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['following'])
-      && (onlySelfAdded('following') || onlySelfRemoved('following'));
-  }
-
   function listOrEmpty(data, field) {
     return field in data && data[field] is list ? data[field] : [];
   }
@@ -35,12 +25,8 @@ service cloud.firestore {
       && listOrEmpty(resource.data, field).removeAll(listOrEmpty(request.resource.data, field)).hasOnly([request.auth.uid]);
   }
 
-  function isFriendGraphMutualUpdate(userId) {
-    return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followers', 'following'])
-      && (
-        (onlySelfAdded('followers') && onlySelfAdded('following'))
-        || (onlySelfRemoved('followers') && onlySelfRemoved('following'))
-      );
+  function fieldUnchanged(field) {
+    return listOrEmpty(request.resource.data, field) == listOrEmpty(resource.data, field);
   }
 
   function otherParticipant(participantIds) {
@@ -61,20 +47,92 @@ service cloud.firestore {
           && request.resource.data.currentlyPlaying == resource.data.currentlyPlaying);
   }
 
+  function isDiscoveryCountIncrement() {
+    return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['discoveryCount'])
+      && request.resource.data.discoveryCount == (
+           ('discoveryCount' in resource.data) ? resource.data.discoveryCount : 0
+         ) + 1;
+  }
+
   function conversationIdFor(participantIds) {
     return participantIds[0] < participantIds[1]
       ? participantIds[0] + '_' + participantIds[1]
       : participantIds[1] + '_' + participantIds[0];
   }
 
-  function areMutualFriends(userId) {
-    return request.auth.uid in listOrEmpty(get(/databases/$(database)/documents/users/$(userId)).data, 'following')
-      && userId in listOrEmpty(get(/databases/$(database)/documents/users/$(request.auth.uid)).data, 'following');
-  }
-
   match /databases/{database}/documents {
-    match /users/{userId} {
+    // These use $(database), so they must be declared inside this match block.
+    function areMutualFriends(userId) {
+      return request.auth.uid in listOrEmpty(get(/databases/$(database)/documents/users/$(userId)).data, 'following')
+        && userId in listOrEmpty(get(/databases/$(database)/documents/users/$(request.auth.uid)).data, 'following');
+    }
+
+    // Gates the full profile and history. Public is open to anyone signed in.
+    // Every other value (Discoverable, Private, or missing) is friends only.
+    function canViewListening(userId) {
+      return isOwner(userId)
+        || (isSignedIn()
+            && (get(/databases/$(database)/documents/users/$(userId)).data.get('listeningPrivacy', 'discoverable') == 'public_'
+                || areMutualFriends(userId)));
+    }
+
+    // True only when one user sent the request and the other accepted it. Uses
+    // getAfter so accepting and linking can happen in the same batch.
+    function isAcceptedRequest(fromUserId, toUserId) {
+      let request_ = /databases/$(database)/documents/friendRequests/$(fromUserId + '_' + toUserId);
+      return existsAfter(request_)
+        && getAfter(request_).data.fromUserId == fromUserId
+        && getAfter(request_).data.toUserId == toUserId
+        && getAfter(request_).data.status == 'accepted';
+    }
+
+    // Lets another user add or remove only themselves. Adding requires an
+    // accepted friend request, because friendship unlocks the full profile.
+    function isFriendGraphUpdate(userId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followers', 'following'])
+        && (
+          ((onlySelfRemoved('followers') || fieldUnchanged('followers'))
+            && (onlySelfRemoved('following') || fieldUnchanged('following')))
+          || ((onlySelfAdded('followers') || fieldUnchanged('followers'))
+            && (onlySelfAdded('following') || fieldUnchanged('following'))
+            && (isAcceptedRequest(userId, request.auth.uid) || isAcceptedRequest(request.auth.uid, userId)))
+        );
+    }
+
+    function countMatches(card, countField, profile, listField) {
+      return !(countField in card) || card[countField] == listOrEmpty(profile, listField).size();
+    }
+
+    // The card anyone signed in can see. It must match the full profile. Social
+    // links are allowed for every tier, a bio only when the user isn't Private.
+    function isValidPublicProfile(userId) {
+      let card = request.resource.data;
+      let profile = getAfter(/databases/$(database)/documents/users/$(userId)).data;
+      return card.keys().hasOnly(['username', 'usernameLower', 'displayName', 'profileImageUrl', 'listeningPrivacy', 'bio', 'socialMediaLinks', 'postsCount', 'followersCount', 'followingCount'])
+        && card.username == profile.username
+        && card.usernameLower == card.username.lower()
+        && card.listeningPrivacy == profile.listeningPrivacy
+        && (!('socialMediaLinks' in card) || card.socialMediaLinks == profile.get('socialMediaLinks', {}))
+        && countMatches(card, 'postsCount', profile, 'posts')
+        && countMatches(card, 'followersCount', profile, 'followers')
+        && countMatches(card, 'followingCount', profile, 'following')
+        && (!('bio' in card) || card.listeningPrivacy in ['discoverable', 'public_']);
+    }
+
+    match /publicProfiles/{userId} {
       allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) && isValidPublicProfile(userId);
+      // Adding or removing a friend also updates the counts on their card. The
+      // new counts must equal the real list sizes.
+      allow update: if isSignedIn()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'followingCount'])
+                    && isValidPublicProfile(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId} {
+      // Full profile. Search and lookups use publicProfiles instead.
+      allow get: if canViewListening(userId);
       allow create: if isOwner(userId)
                     && !('email' in request.resource.data)
                     && !('currentlyPlaying' in request.resource.data);
@@ -85,9 +143,8 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && request.auth.uid != userId
         && (
-          isFriendGraphFollowersUpdate(userId)
-          || isFriendGraphFollowingUpdate(userId)
-          || isFriendGraphMutualUpdate(userId)
+          isFriendGraphUpdate(userId)
+          || isDiscoveryCountIncrement()
         );
 
       match /private/{documentId} {
@@ -95,24 +152,33 @@ service cloud.firestore {
       }
 
       match /playHistory/{playId} {
-        allow read, write: if isOwner(userId);
+        allow read: if canViewListening(userId);
+        allow write: if isOwner(userId);
       }
 
       match /pinnedSongs/{songId} {
-        allow read, write: if isOwner(userId);
+        allow read: if canViewListening(userId);
+        allow write: if isOwner(userId);
+      }
+
+      match /discoveryEvents/{eventId} {
+        allow read: if isOwner(userId);
+        // The person saving a song checks whether it was already credited.
+        allow get: if isSignedIn()
+                   && (resource == null || resource.data.recipientUserId == request.auth.uid);
+        allow create: if isSignedIn()
+                      && request.auth.uid != userId
+                      && request.resource.data.recipientUserId == request.auth.uid
+                      && request.resource.data.sharerUserId == userId
+                      && request.resource.data.source in ['shareLinkSave', 'nearbySave', 'friendSave']
+                      && request.resource.data.songId is string
+                      && request.resource.data.shareId is string;
+        allow delete: if isOwner(userId);
       }
 
       match /nowPlaying/{documentId} {
-        allow read: if isSignedIn()
-                    && (
-                      isOwner(userId)
-                      || !('listeningPrivacy' in get(/databases/$(database)/documents/users/$(userId)).data)
-                      || get(/databases/$(database)/documents/users/$(userId)).data.listeningPrivacy == 'public_'
-                      || (
-                        get(/databases/$(database)/documents/users/$(userId)).data.listeningPrivacy == 'friendsOnly'
-                        && areMutualFriends(userId)
-                      )
-                    );
+        // Every tier shows the current song on the limited profile.
+        allow read: if isSignedIn();
         allow write: if isOwner(userId);
       }
 
@@ -121,7 +187,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn()
                      && request.resource.data.actorUserId == request.auth.uid
-                     && request.resource.data.type in ['friendRequestAccepted', 'newFollower']
+                     && request.resource.data.type in ['friendRequestAccepted', 'newFollower', 'sharedSongSaved']
                      && request.resource.data.timestamp is timestamp;
 
         allow update: if isSignedIn()
@@ -214,6 +280,18 @@ service cloud.firestore {
                      && request.resource.data.text.size() <= 2000
                      && request.resource.data.timestamp is timestamp;
       }
+    }
+
+    match /shareLinks/{shareId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+                    && request.resource.data.sharerUserId == request.auth.uid
+                    && request.resource.data.songId is string
+                    && request.resource.data.title is string
+                    && request.resource.data.artist is string
+                    && request.resource.data.isActive == true;
+      allow update, delete: if isSignedIn()
+                            && resource.data.sharerUserId == request.auth.uid;
     }
 
     match /{document=**} {

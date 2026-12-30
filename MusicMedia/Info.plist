@@ -86,6 +86,14 @@
 				<string>com.googleusercontent.apps.240352512976-8s6n0hnbfv4ik6skkoapql1gcidnrkvf</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.brockton.MusicMedia.share</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>musicmedia</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

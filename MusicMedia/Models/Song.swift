@@ -113,15 +113,19 @@ struct Song: Codable, Identifiable, Hashable {
         lhs.id == rhs.id
     }
     
-    /// Lightweight payload for Firestore. Artwork stays on-device so the user
-    /// document does not grow to include a base64 image.
+    /// Payload for the user's nowPlaying document. Includes the small artwork
+    /// image so people who aren't connected through Nearby can see it too.
     var firestorePayload: [String: Any] {
-        [
+        var payload: [String: Any] = [
             "id": id,
             "title": title,
             "artist": artist,
             "albumTitle": albumTitle,
             "playbackDate": Timestamp(date: playbackDate)
         ]
+        if let artworkData = ArtworkStore.jpegData(for: id, sourceURL: artworkURL) {
+            payload["artworkData"] = artworkData.base64EncodedString()
+        }
+        return payload
     }
 } 
